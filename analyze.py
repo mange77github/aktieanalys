@@ -2,7 +2,6 @@ import os
 import datetime
 import yfinance as yf
 import pandas as pd
-import pandas_ta as ta
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 from google import genai
@@ -14,16 +13,23 @@ def load_tickers(filename="tickers.txt"):
     with open(filename, "r") as f:
         return [line.strip() for line in f if line.strip() and not line.startswith("#")]
 
+def calculate_rsi(series, period=14):
+    delta = series.diff()
+    gain = delta.clip(lower=0).ewm(alpha=1/period, adjust=False).mean()
+    loss = (-delta.clip(upper=0)).ewm(alpha=1/period, adjust=False).mean()
+    rs = gain / loss
+    return 100 - (100 / (1 + rs))
+
 def analyze_stock(ticker_symbol):
     stock = yf.Ticker(ticker_symbol)
     df = stock.history(period="1y")
     if df.empty or len(df) < 50:
         return None
 
-    # 1. Tekniska indikatorer
-    df["MA50"] = ta.sma(df["Close"], length=50)
-    df["MA200"] = ta.sma(df["Close"], length=200)
-    df["RSI"] = ta.rsi(df["Close"], length=14)
+    # 1. Tekniska indikatorer direkt med pandas
+    df["MA50"] = df["Close"].rolling(window=50).mean()
+    df["MA200"] = df["Close"].rolling(window=200).mean()
+    df["RSI"] = calculate_rsi(df["Close"], period=14)
 
     latest = df.iloc[-1]
     prev = df.iloc[-2]
@@ -33,7 +39,11 @@ def analyze_stock(ticker_symbol):
     info = stock.info
     name = info.get("shortName", ticker_symbol)
     pe = info.get("trailingPE", "N/A")
+    if isinstance(pe, (int, float)):
+        pe = round(pe, 1)
     fwd_pe = info.get("forwardPE", "N/A")
+    if isinstance(fwd_pe, (int, float)):
+        fwd_pe = round(fwd_pe, 1)
     margin = info.get("profitMargins")
     margin_str = f"{margin*100:.1f}%" if isinstance(margin, (int, float)) else "N/A"
     rev_growth = info.get("revenueGrowth")
@@ -66,7 +76,7 @@ def analyze_stock(ticker_symbol):
         ai_comment = f"Kunde inte hämta AI-analys: {e}"
 
     # 4. Skapa interaktiv Plotly-graf (Pris + MA + RSI)
-    df_plot = df.tail(120) # Visa senaste 6 månaderna i grafen
+    df_plot = df.tail(120)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.75, 0.25])
     
     fig.add_trace(go.Candlestick(x=df_plot.index, open=df_plot['Open'], high=df_plot['High'],
@@ -111,7 +121,7 @@ def main():
     df_export.to_csv("dagens_analys.csv", index=False, encoding="utf-8-sig", sep=";")
 
     # Bygg HTML-sidan
-    now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+    now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
     cards_html = ""
     for r in results:
         cards_html += f"""
@@ -163,4 +173,3 @@ def main():
 
 if __name__ == "__main__":
     main()
-
