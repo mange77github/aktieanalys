@@ -1,15 +1,6 @@
-﻿Ticker;Namn;Kurs;Förändring_%;RSI;MA50;MA200;PE;Marginal;Tillväxt;Riktkurs;AI_Analys
-VOLV-B.ST;Volvo, AB ser. B;;;63.1;;;17.9;8.1%;8.0%;351.3;"Volvo B uppvisar starka fundamenta med en solid ROE på 21,5 % och en attraktiv framåtblickande värdering (P/E 13,8), vilket stöds av en stabil omsättningstillväxt på 8,0 %. Det tekniska momentumet är neutralt till positivt med ett RSI på 63,1, vilket indikerar utrymme för uppgång utan att vara överköpt. Den nuvarande värderingen har god marginal upp till analytikernas genomsnittliga riktkurs på 351,3 SEK. 
-
-**Köp-case**"
-ATCO-A.ST;Atlas Copco AB ser. A;;;55.2;;;35.1;15.7%;15.1%;228.0;Atlas Copco A visar starka fundamenta med en solid vinstmarginal på 15,7 %, en hög avkastning på eget kapital (ROE) på 24,5 % och en god omsättningstillväxt om 15,1 %. Värderingen är dock ansträngd med ett P/E-tal på 35,1, och den nuvarande kursen ligger i närheten av analytikernas genomsnittliga riktkurs på 228 kr. Det tekniska momentumet är neutralt då RSI på 55,2 varken signalerar överköpt eller översålt läge. **Bevaka**
-EVO.ST;Evolution AB;;;53.6;;;14.6;50.9%;3.7%;805.4713;Evolution AB handlas till ett attraktivt framåtriktat P/E-tal på 11,9 och uppvisar starka fundamenta med en imponerande vinstmarginal om 50,9 % samt en solid ROE på 28,4 %. Det neutrala RSI-värdet på 53,6 indikerar varken överköpt eller översåld marknad, vilket ger utrymme för rörelse. Med en genomsnittlig riktkurs på över 805 SEK finns en betydande uppsidepotential från dagens nivåer för den medellånga investeraren. **Köp-case**
-INVE-B.ST;Investor AB ser. B;;;47.4;;;6.0;76.0%;-60.8%;416.0;"Investor AB ser. B uppvisar starka fundamenta med en hög vinstmarginal på 76,0 % och en solid avkastning på eget kapital (ROE) på 21,5 %, trots en svag omsättningstillväxt under perioden. Det historiska P/E-talet på 6,0 indikerar en låg värdering, medan det framåtblickande P/E-talet på 26,6 pekar mot dämpade kortsiktiga vinstförväntningar. Det neutrala RSI-värdet på 47,4 visar på en balanserad marknadsbalans utan tydlig överköpt eller översåld signal. Med en analytikerriktkurs på 416,0 finns en uppsida att räkna med för den medellånga horisonten.
-
-**Köp-case**"
-ASSA-B.ST;ASSA ABLOY AB ser. B;;;66.0;;;26.6;11.0%;6.9%;420.8095;"ASSA ABLOY B uppvisar god lönsamhet med en stabil vinstmarginal på 11,0 procent och en solid avkastning på eget kapital på 15,3 procent. Värderingen är relativt hög med ett P/E-tal kring 26,6, samtidigt som RSI på 66 indikerar en stark men ännu ej överköpt momentumfas. Aktien handlas under analytikernas genomsnittliga riktkurs på drygt 420 kronor, vilket indikerar en uppsida på medellång sikt. 
-
-**Köp-case**"
-VBG-B.ST;VBG GROUP AB ser. B;;;57.7;;;18.7;7.4%;5.8%;400.0;"VBG Group B uppvisar en stabil fundamental profil med en attraktiv framåtblickande värdering (Forward P/E 12,0) samt en hälsosam vinstmarginal och god avkastning på eget kapital. Det tekniska momentumet är neutralt till positivt med ett RSI på 57,7, vilket indikerar utrymme för vidare uppgång utan att aktien är överköpt. Med en analytikerriktkurs på 400 kr finns det en betydande uppsidepotential från nuvarande nivåer på medellång sikt. 
-
-**Köp-case**"
+ticker,kurs,sma50,sma200,rsi14,omsattning_20d_msek,uptrend,swing_score,cached_at,market_cap_msek,roe_5y_pct,eps_cagr_pct,net_debt_to_ebitda,source,kategori,detalj
+INVE-B.ST,420.5,418.52,392.43,45.8,1213.2,True,4,2026-12-07T12:55:17.049662+00:00,,,,,borsapi,SWING (medellång),SWING-KANDIDAT | Saknar fundamentaldata
+ATCO-A.ST,191.9,193.32,188.11,52.3,933.9,True,4,2026-12-07T12:55:19.083824+00:00,,,,,borsapi,SWING (medellång),SWING-KANDIDAT | Saknar fundamentaldata
+EVO.ST,887.4,838.82,730.45,59.8,401.5,True,3,2026-12-07T12:55:21.646952+00:00,,,,,borsapi,SWING (medellång),SWING-KANDIDAT | Saknar fundamentaldata
+ASSA-B.ST,410.9,376.16,352.62,70.1,622.8,True,2,2026-12-07T12:55:23.723974+00:00,,,,,borsapi,AVVAKTA,Ej swing | Saknar fundamentaldata
+VOLV-B.ST,347.1,319.54,325.89,69.5,1128.7,False,1,2026-12-07T12:55:25.591204+00:00,,,,,borsapi,AVVAKTA,Ej swing | Saknar fundamentaldata
