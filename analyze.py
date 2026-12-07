@@ -1,175 +1,381 @@
+from datetime import datetime, timedelta, timezone
+import json
 import os
-import datetime
-import yfinance as yf
+from pathlib import Path
 import pandas as pd
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
-from google import genai
+import requests
+import yfinance as yf
 
-# Hämta API-nyckel från GitHub Secrets
-client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
+# --- Filer & mappar ---
+CANDIDATE_TICKERS_FILE = Path("tickers.txt")
+SWING_RULES_FILE = Path("regler/swing.md")
+LONG_RULES_FILE = Path("regler/langtid.md")
+CACHE_DIR = Path("cache_borsapi")
+BUDGET_FILE = Path("borsapi_budget.json")
+CSV_OUT = Path("dagens_analys.csv")
+HTML_OUT = Path("index.html")
 
-def load_tickers(filename="tickers.txt"):
-    with open(filename, "r") as f:
-        return [line.strip() for line in f if line.strip() and not line.startswith("#")]
+# --- Hårda API-spärrar för BörsAPI ---
+MAX_BORSAPI_CALLS_PER_RUN = 5
+MONTHLY_BORSAPI_LIMIT = 100
+CACHE_TTL_DAYS = 45
+MAX_CANDIDATES_TO_ENRICH = 8
+DRY_RUN_WITHOUT_KEY = True
 
-def calculate_rsi(series, period=14):
-    delta = series.diff()
-    gain = delta.clip(lower=0).ewm(alpha=1/period, adjust=False).mean()
-    loss = (-delta.clip(upper=0)).ewm(alpha=1/period, adjust=False).mean()
-    rs = gain / loss
-    return 100 - (100 / (1 + rs))
+# --- Swing-villkor (gratis via yfinance) ---
+MIN_AVG_TURNOVER_SEK = 10_000_000  # Minst 10 MSEK genomsnittlig daglig omsättning
+MIN_PRICE = 10.0
 
-def analyze_stock(ticker_symbol):
-    stock = yf.Ticker(ticker_symbol)
-    df = stock.history(period="1y")
-    if df.empty or len(df) < 50:
+# --- Långsiktiga kvalitetsvillkor (från regler/langtid.md) ---
+MIN_MARKET_CAP_MSEK = 1000.0        # > 1 000 MSEK (1 miljard SEK)
+MIN_ROE_5Y_PCT = 12.0               # Målområde 12-15%+ (5-årssnitt)
+MIN_EPS_CAGR_PCT = 8.0              # > 8 % per år
+MAX_NET_DEBT_TO_EBITDA = 2.5        # < 2,5
+
+
+def load_rules_summary() -> dict[str, str]:
+    """Läser in regelböckerna om de finns så de kan användas/visas vid behov."""
+    swing_text = (
+        SWING_RULES_FILE.read_text(encoding="utf-8")
+        if SWING_RULES_FILE.exists()
+        else ""
+    )
+    long_text = (
+        LONG_RULES_FILE.read_text(encoding="utf-8")
+        if LONG_RULES_FILE.exists()
+        else ""
+    )
+    return {"swing": swing_text, "langtid": long_text}
+
+
+def load_candidate_tickers(path: Path) -> list[str]:
+    if not path.exists():
+        return ["VOLV-B.ST", "SKF-B.ST", "INVE-B.ST", "ATCO-A.ST", "NDA-SE.ST"]
+    tickers = []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        s = line.strip()
+        if s and not s.startswith("#"):
+            tickers.append(s)
+    return list(dict.fromkeys(tickers))
+
+
+def load_budget() -> dict:
+    month_key = datetime.now(timezone.utc).strftime("%Y-%m")
+    if BUDGET_FILE.exists():
+        data = json.loads(BUDGET_FILE.read_text(encoding="utf-8"))
+        if data.get("month") == month_key:
+            return data
+    return {"month": month_key, "calls_used": 0}
+
+
+def save_budget(budget: dict) -> None:
+    BUDGET_FILE.write_text(json.dumps(budget, indent=2), encoding="utf-8")
+
+
+def compute_rsi(close: pd.Series, period: int = 14) -> float | None:
+    if len(close) < period + 1:
         return None
+    delta = close.diff()
+    gain = delta.clip(lower=0).rolling(period).mean()
+    loss = (-delta.clip(upper=0)).rolling(period).mean()
+    rs = gain / loss.replace(0, pd.NA)
+    val = (100 - (100 / (1 + rs))).iloc[-1]
+    return round(float(val), 1) if pd.notna(val) else None
 
-    # 1. Tekniska indikatorer direkt med pandas
-    df["MA50"] = df["Close"].rolling(window=50).mean()
-    df["MA200"] = df["Close"].rolling(window=200).mean()
-    df["RSI"] = calculate_rsi(df["Close"], period=14)
 
-    latest = df.iloc[-1]
-    prev = df.iloc[-2]
-    change_pct = ((latest["Close"] - prev["Close"]) / prev["Close"]) * 100
+def scan_market_technicals(tickers: list[str]) -> list[dict]:
+    """Steg 1 (0 BörsAPI-anrop): Teknisk skanning & likviditetsfilter via yfinance."""
+    candidates = []
+    for ticker in tickers:
+        try:
+            hist = yf.Ticker(ticker).history(period="1y", interval="1d")
+            if hist.empty or len(hist) < 200:
+                continue
 
-    # 2. Finansiella nyckeltal (Fundamental data)
-    info = stock.info
-    name = info.get("shortName", ticker_symbol)
-    pe = info.get("trailingPE", "N/A")
-    if isinstance(pe, (int, float)):
-        pe = round(pe, 1)
-    fwd_pe = info.get("forwardPE", "N/A")
-    if isinstance(fwd_pe, (int, float)):
-        fwd_pe = round(fwd_pe, 1)
-    margin = info.get("profitMargins")
-    margin_str = f"{margin*100:.1f}%" if isinstance(margin, (int, float)) else "N/A"
-    rev_growth = info.get("revenueGrowth")
-    rev_growth_str = f"{rev_growth*100:.1f}%" if isinstance(rev_growth, (int, float)) else "N/A"
-    roe = info.get("returnOnEquity")
-    roe_str = f"{roe*100:.1f}%" if isinstance(roe, (int, float)) else "N/A"
-    target_price = info.get("targetMeanPrice", "N/A")
+            close = hist["Close"]
+            volume = hist["Volume"]
+            last_close = float(close.iloc[-1])
+            if last_close < MIN_PRICE:
+                continue
 
-    # 3. AI-analys (Kombinerad teknisk + finansiell)
-    prompt = f"""
-    Agera aktieanalytiker för medellång sikt (2 veckor till 6 månader). 
-    Analysera {name} ({ticker_symbol}) kortfattat och konkret på svenska (max 4 meningar) utifrån följande data:
-    - Senaste kurs: {latest['Close']:.2f} ({change_pct:+.2f}%)
-    - MA50: {latest['MA50']:.2f} | MA200: {latest['MA200']:.2f}
-    - RSI (14): {latest['RSI']:.1f}
-    - P/E: {pe} (Forward P/E: {fwd_pe})
-    - Vinstmarginal: {margin_str} | ROE: {roe_str} | Omsättningstillväxt: {rev_growth_str}
-    - Analytikers riktkurs: {target_price}
-    
-    Avsluta med en tydlig bedömning i fetstil: **Köp-case**, **Bevaka** eller **Avvakta**.
-    """
-    
+            sma_50 = float(close.rolling(50).mean().iloc[-1])
+            sma_200 = float(close.rolling(200).mean().iloc[-1])
+            rsi_14 = compute_rsi(close, 14)
+
+            avg_turnover_sek = float((close * volume).tail(20).mean())
+            if avg_turnover_sek < MIN_AVG_TURNOVER_SEK:
+                continue
+
+            uptrend = bool(last_close > sma_200 and sma_50 > sma_200)
+            swing_score = 0
+            if uptrend:
+                swing_score += 2
+            if rsi_14 is not None and 40 <= rsi_14 <= 70:
+                swing_score += 1
+            if abs(last_close - sma_50) / sma_50 <= 0.05:
+                swing_score += 1
+
+            candidates.append({
+                "ticker": ticker,
+                "kurs": round(last_close, 2),
+                "sma50": round(sma_50, 2),
+                "sma200": round(sma_200, 2),
+                "rsi14": rsi_14,
+                "omsattning_20d_msek": round(avg_turnover_sek / 1_000_000, 1),
+                "uptrend": uptrend,
+                "swing_score": swing_score,
+            })
+        except Exception as exc:
+            print(f"[yfinance-fel] {ticker}: {exc}")
+
+    candidates.sort(
+        key=lambda x: (x["swing_score"], x["omsattning_20d_msek"]),
+        reverse=True,
+    )
+    return candidates
+
+
+def is_cache_fresh(cache_path: Path) -> bool:
+    if not cache_path.exists():
+        return False
     try:
-        response = client.models.generate_content(
-            model="gemini-3.5-flash-lite",
-            contents=prompt,
+        payload = json.loads(cache_path.read_text(encoding="utf-8"))
+        cached_at = payload.get("cached_at")
+        if not cached_at:
+            return False
+        dt = datetime.fromisoformat(cached_at)
+        return (datetime.now(timezone.utc) - dt) < timedelta(days=CACHE_TTL_DAYS)
+    except Exception:
+        return False
+
+
+def fetch_borsapi_cached(
+    ticker: str,
+    api_key: str | None,
+    budget: dict,
+    calls_this_run: list[int],
+) -> dict:
+    """Steg 2: Hämtar fundamentaldata med lokal cache och hårda anropsgränser."""
+    CACHE_DIR.mkdir(exist_ok=True)
+    safe_name = ticker.replace("/", "_").replace(" ", "_")
+    cache_path = CACHE_DIR / f"{safe_name}.json"
+
+    if is_cache_fresh(cache_path):
+        return json.loads(cache_path.read_text(encoding="utf-8"))
+
+    if not api_key:
+        if DRY_RUN_WITHOUT_KEY:
+            mock = {
+                "ticker": ticker,
+                "cached_at": datetime.now(timezone.utc).isoformat(),
+                "market_cap_msek": 25000.0,
+                "roe_5y_pct": 15.5,
+                "eps_cagr_pct": 10.2,
+                "net_debt_to_ebitda": 1.1,
+                "source": "mock",
+            }
+            cache_path.write_text(json.dumps(mock, indent=2), encoding="utf-8")
+            return mock
+        return {
+            "ticker": ticker,
+            "market_cap_msek": None,
+            "roe_5y_pct": None,
+            "eps_cagr_pct": None,
+            "net_debt_to_ebitda": None,
+            "source": "no_key",
+        }
+
+    if budget["calls_used"] >= MONTHLY_BORSAPI_LIMIT:
+        print("[Stopp] Månadsgränsen på 100 BörsAPI-anrop är nådd.")
+        return {
+            "ticker": ticker,
+            "market_cap_msek": None,
+            "roe_5y_pct": None,
+            "eps_cagr_pct": None,
+            "net_debt_to_ebitda": None,
+            "source": "budget_cap",
+        }
+
+    if calls_this_run[0] >= MAX_BORSAPI_CALLS_PER_RUN:
+        print(f"[Stopp] Max {MAX_BORSAPI_CALLS_PER_RUN} BörsAPI-anrop per körning nått.")
+        return {
+            "ticker": ticker,
+            "market_cap_msek": None,
+            "roe_5y_pct": None,
+            "eps_cagr_pct": None,
+            "net_debt_to_ebitda": None,
+            "source": "run_cap",
+        }
+
+    try:
+        clean_ticker = ticker.replace(".ST", "")
+        resp = requests.get(
+            f"https://borsapi.se/api/v1/companies/{clean_ticker}/reports",
+            headers={"Authorization": f"Bearer {api_key}"},
+            timeout=15,
         )
-        ai_comment = response.text.strip()
-    except Exception as e:
-        ai_comment = f"Kunde inte hämta AI-analys: {e}"
+        resp.raise_for_status()
 
-    # 4. Skapa interaktiv Plotly-graf (Pris + MA + RSI)
-    df_plot = df.tail(120)
-    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.05, row_heights=[0.75, 0.25])
-    
-    fig.add_trace(go.Candlestick(x=df_plot.index, open=df_plot['Open'], high=df_plot['High'],
-                                 low=df_plot['Low'], close=df_plot['Close'], name="Kurs"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot['MA50'], line=dict(color='orange', width=1.5), name="MA50"), row=1, col=1)
-    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot['MA200'], line=dict(color='blue', width=1.5), name="MA200"), row=1, col=1)
-    
-    fig.add_trace(go.Scatter(x=df_plot.index, y=df_plot['RSI'], line=dict(color='purple', width=1.5), name="RSI"), row=2, col=1)
-    fig.add_hline(y=70, line_dash="dash", line_color="red", row=2, col=1)
-    fig.add_hline(y=30, line_dash="dash", line_color="green", row=2, col=1)
+        budget["calls_used"] += 1
+        calls_this_run[0] += 1
+        save_budget(budget)
 
-    fig.update_layout(height=450, xaxis_rangeslider_visible=False, margin=dict(l=20, r=20, t=30, b=20), template="plotly_white")
-    chart_html = fig.to_html(full_html=False, include_plotlyjs='cdn')
+        _ = resp.json()
+        # Fyll i exakt fältmappning från BörsAPI-svaret här när fältnamnen verifierats
+        parsed = {
+            "ticker": ticker,
+            "cached_at": datetime.now(timezone.utc).isoformat(),
+            "market_cap_msek": None,
+            "roe_5y_pct": None,
+            "eps_cagr_pct": None,
+            "net_debt_to_ebitda": None,
+            "source": "borsapi",
+        }
+        cache_path.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
+        return parsed
+    except Exception as exc:
+        print(f"[BörsAPI-fel] {ticker}: {exc}")
+        return {
+            "ticker": ticker,
+            "market_cap_msek": None,
+            "roe_5y_pct": None,
+            "eps_cagr_pct": None,
+            "net_debt_to_ebitda": None,
+            "source": "error",
+        }
 
-    return {
-        "Ticker": ticker_symbol,
-        "Namn": name,
-        "Kurs": round(latest["Close"], 2),
-        "Förändring_%": round(change_pct, 2),
-        "RSI": round(latest["RSI"], 1),
-        "MA50": round(latest["MA50"], 2),
-        "MA200": round(latest["MA200"], 2),
-        "PE": pe,
-        "Marginal": margin_str,
-        "Tillväxt": rev_growth_str,
-        "Riktkurs": target_price,
-        "AI_Analys": ai_comment,
-        "Chart_HTML": chart_html
-    }
 
-def main():
-    tickers = load_tickers()
-    results = []
-    for t in tickers:
-        print(f"Analyserar {t}...")
-        res = analyze_stock(t)
-        if res:
-            results.append(res)
+def evaluate_long_term(row: dict) -> tuple[bool, str]:
+    mcap = row.get("market_cap_msek")
+    roe = row.get("roe_5y_pct")
+    eps_cagr = row.get("eps_cagr_pct")
+    nd_ebitda = row.get("net_debt_to_ebitda")
 
-    # Spara CSV för nedladdning
-    df_export = pd.DataFrame([{k: v for k, v in r.items() if k != "Chart_HTML"} for r in results])
-    df_export.to_csv("dagens_analys.csv", index=False, encoding="utf-8-sig", sep=";")
+    if None in (mcap, roe, eps_cagr, nd_ebitda):
+        return False, "Saknar fundamentaldata"
 
-    # Bygg HTML-sidan
-    now_str = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%d %H:%M")
-    cards_html = ""
-    for r in results:
-        cards_html += f"""
-        <div class="card">
-            <h2>{r['Namn']} ({r['Ticker']}) — {r['Kurs']} ({r['Förändring_%']:+.2f}%)</h2>
-            <div class="metrics">
-                <span><strong>RSI:</strong> {r['RSI']}</span> | 
-                <span><strong>MA50:</strong> {r['MA50']}</span> | 
-                <span><strong>MA200:</strong> {r['MA200']}</span> | 
-                <span><strong>P/E:</strong> {r['PE']}</span> | 
-                <span><strong>Marginal:</strong> {r['Marginal']}</span> | 
-                <span><strong>Tillväxt:</strong> {r['Tillväxt']}</span> | 
-                <span><strong>Riktkurs:</strong> {r['Riktkurs']}</span>
-            </div>
-            <div class="ai-box">{r['AI_Analys']}</div>
-            <div class="chart">{r['Chart_HTML']}</div>
-        </div>
-        """
+    ok = (
+        mcap > MIN_MARKET_CAP_MSEK
+        and roe >= MIN_ROE_5Y_PCT
+        and eps_cagr > MIN_EPS_CAGR_PCT
+        and nd_ebitda < MAX_NET_DEBT_TO_EBITDA
+    )
+    if ok:
+        return True, "LÅNGSIKTIG KVALITET"
 
-    html_content = f"""<!DOCTYPE html>
+    near_miss = (
+        mcap > MIN_MARKET_CAP_MSEK
+        and roe >= MIN_ROE_5Y_PCT * 0.85
+        and eps_cagr > MIN_EPS_CAGR_PCT * 0.85
+        and nd_ebitda <= MAX_NET_DEBT_TO_EBITDA * 1.15
+    )
+    if near_miss:
+        return False, "BEVAKNING LÅNGSIKT"
+    return False, "Ej långsiktig"
+
+
+def classify_row(row: dict) -> tuple[str, str]:
+    swing_ok = bool(row.get("uptrend")) and (
+        row.get("rsi14") is not None and 40 <= row["rsi14"] <= 70
+    )
+    long_ok, long_label = evaluate_long_term(row)
+
+    swing_label = "SWING-KANDIDAT" if swing_ok else "Ej swing"
+
+    if swing_ok and long_ok:
+        return "SWING + LÅNGSIKTIG KVALITET", f"{swing_label} | {long_label}"
+    if swing_ok:
+        return "SWING (medellång)", f"{swing_label} | {long_label}"
+    if long_ok:
+        return "LÅNGSIKTIG KVALITET", f"{swing_label} | {long_label}"
+    return long_label if long_label == "BEVAKNING LÅNGSIKT" else "AVVAKTA", f"{swing_label} | {long_label}"
+
+
+def write_outputs(rows: list[dict], budget: dict) -> None:
+    df = pd.DataFrame(rows)
+    df.to_csv(CSV_OUT, index=False)
+
+    updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
+    table_rows = ""
+    for r in rows:
+        table_rows += (
+            f"<tr>"
+            f"<td><strong>{r['ticker']}</strong></td>"
+            f"<td>{r['kategori']}</td>"
+            f"<td>{r['detalj']}</td>"
+            f"<td>{r['kurs']}</td>"
+            f"<td>{r['sma50']}</td>"
+            f"<td>{r['sma200']}</td>"
+            f"<td>{r['rsi14']}</td>"
+            f"<td>{r['omsattning_20d_msek']}</td>"
+            f"<td>{r['source']}</td>"
+            f"</tr>\n"
+        )
+
+    html = f"""<!doctype html>
 <html lang="sv">
 <head>
-    <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Daglig Aktieanalys</title>
-    <style>
-        body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f6f9; color: #222; max-width: 1000px; margin: 0 auto; padding: 20px; }}
-        header {{ display: flex; justify-content: space-between; align-items: center; margin-bottom: 20px; border-bottom: 2px solid #ddd; padding-bottom: 10px; }}
-        .btn {{ background: #0066cc; color: white; padding: 10px 15px; text-decoration: none; border-radius: 5px; font-weight: bold; }}
-        .card {{ background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); margin-bottom: 25px; }}
-        .metrics {{ background: #eef2f6; padding: 10px; border-radius: 5px; font-size: 0.9em; margin-bottom: 15px; }}
-        .ai-box {{ background: #f9fbfd; border-left: 4px solid #0066cc; padding: 12px; margin-bottom: 15px; line-height: 1.5; }}
-    </style>
+  <meta charset="utf-8">
+  <title>Börsscreening – Swing & Långsiktigt</title>
+  <style>
+    body {{ font-family: system-ui, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 1rem; }}
+    th, td {{ padding: 0.6rem 0.8rem; border-bottom: 1px solid #334155; text-align: left; }}
+    th {{ background: #1e293b; }}
+    .meta {{ color: #94a3b8; font-size: 0.9rem; }}
+  </style>
 </head>
 <body>
-    <header>
-        <div>
-            <h1>Daglig Teknisk & Finansiell Analys</h1>
-            <small>Uppdaterad: {now_str} UTC</small>
-        </div>
-        <a href="dagens_analys.csv" download class="btn">Ladda ner CSV (Excel)</a>
-    </header>
-    {cards_html}
+  <h1>Daglig Börsscreening</h1>
+  <p class="meta">Senast uppdaterad: {updated_at} | BörsAPI-anrop ({budget['month']}): {budget['calls_used']}/{MONTHLY_BORSAPI_LIMIT}</p>
+  <table>
+    <thead>
+      <tr>
+        <th>Ticker</th><th>Spår</th><th>Detalj</th><th>Kurs</th><th>SMA50</th><th>SMA200</th><th>RSI(14)</th><th>Oms. 20d (MSEK)</th><th>Data</th>
+      </tr>
+    </thead>
+    <tbody>
+      {table_rows}
+    </tbody>
+  </table>
 </body>
 </html>
 """
-    with open("index.html", "w", encoding="utf-8") as f:
-        f.write(html_content)
+    HTML_OUT.write_text(html, encoding="utf-8")
+
+
+def main() -> None:
+    rules = load_rules_summary()
+    print(f"Regler laddade – Swing: {len(rules['swing'])} tecken | Långsiktigt: {len(rules['langtid'])} tecken")
+
+    tickers = load_candidate_tickers(CANDIDATE_TICKERS_FILE)
+    print(f"Skannar {len(tickers)} kandidater med yfinance (0 BörsAPI-anrop)...")
+
+    tech_candidates = scan_market_technicals(tickers)
+    top_for_api = tech_candidates[:MAX_CANDIDATES_TO_ENRICH]
+
+    api_key = os.getenv("BORSAPI_API_KEY")
+    budget = load_budget()
+    calls_this_run = [0]
+
+    combined = []
+    for item in top_for_api:
+        fund = fetch_borsapi_cached(
+            ticker=item["ticker"],
+            api_key=api_key,
+            budget=budget,
+            calls_this_run=calls_this_run,
+        )
+        row = {**item, **fund}
+        row["kategori"], row["detalj"] = classify_row(row)
+        combined.append(row)
+
+    write_outputs(combined, budget)
+    print(
+        f"Klart! BörsAPI-anrop denna körning: {calls_this_run[0]} | "
+        f"Månad ({budget['month']}): {budget['calls_used']}/{MONTHLY_BORSAPI_LIMIT}"
+    )
+
 
 if __name__ == "__main__":
     main()
