@@ -21,6 +21,7 @@ MONTHLY_BORSAPI_LIMIT = 100
 CACHE_TTL_DAYS = 45
 MAX_CANDIDATES_TO_ENRICH = 8
 DRY_RUN_WITHOUT_KEY = True
+FORCE_REFRESH = os.getenv("FORCE_REFRESH", "false").lower() == "true"
 
 # --- Swing-villkor (gratis via yfinance) ---
 MIN_AVG_TURNOVER_SEK = 10_000_000  # Minst 10 MSEK genomsnittlig daglig omsättning
@@ -278,7 +279,7 @@ def fetch_borsapi_cached(
     safe_name = ticker.replace("/", "_").replace(" ", "_")
     cache_path = CACHE_DIR / f"{safe_name}.json"
 
-    if is_cache_fresh(cache_path):
+    if not FORCE_REFRESH and is_cache_fresh(cache_path):
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
     if not api_key:
