@@ -1,3 +1,3 @@
-ticker,kurs,sma50,sma200,rsi14,omsattning_20d_msek,uptrend,swing_score,cached_at,market_cap_msek,roe_5y_pct,eps_cagr_pct,net_debt_to_ebitda,source,kategori,detalj
-SKF-B.ST,259.4,269.23,250.26,40.5,340.8,True,4,2026-12-07T16:06:20.809276+00:00,118118.07,11.62,-13.47,-0.49,borsapi,SWING (medellång),SWING-KANDIDAT | Ej långsiktig
-VOLV-B.ST,346.1,319.52,325.89,69.1,1135.5,False,1,2026-12-07T16:06:22.933585+00:00,,23.36,1.08,-0.98,borsapi,AVVAKTA,Ej swing | Saknar fundamentaldata
+ticker,kurs,sma50,sma200,rsi14,omsattning_20d_msek,uptrend,swing_score,cached_at,market_cap_msek,roe_5y_pct,eps_cagr_pct,net_debt_to_ebitda,fcf_msek,fcf_yield_pct,source,kategori,detalj
+SKF-B.ST,259.4,269.23,250.26,40.5,349.4,True,4,2026-12-07T18:28:47.086537+00:00,118118.07,11.62,-13.47,-0.49,6892000000.0,5834839.67,borsapi,SWING (medellång),SWING-KANDIDAT | Ej långsiktig
+VOLV-B.ST,346.1,319.52,325.89,69.1,1161.8,False,1,2026-12-07T18:28:48.591285+00:00,,23.36,1.08,-0.98,21349000000.0,,borsapi,AVVAKTA,Ej swing | Saknar fundamentaldata
