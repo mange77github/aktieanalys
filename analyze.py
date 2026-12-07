@@ -221,7 +221,7 @@ def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_t
             "source": "mock",
         }
 
-    if budget["calls_used"] + 5 > MONTHLY_BORSAPI_LIMIT or calls_this_run[0] + 5 > MAX_BORSAPI_CALLS_PER_RUN':
+    if budget["calls_used"] + 5 > MONTHLY_BORSAPI_LIMIT or calls_this_run[0] + 5 > MAX_BORSAPI_CALLS_PER_RUN:
         print("[Stopp] Kvotgräns för BörsAPI-rader nådd.")
         return {"ticker": ticker, "market_cap_msek": None, "roe_5y_pct": None, "eps_cagr_pct": None, "net_debt_to_ebitda": None, "source": "cap"}
 
