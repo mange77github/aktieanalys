@@ -1,0 +1,58 @@
+name: Börsscreening & Analys
+
+on:
+  workflow_dispatch:
+    inputs:
+      force_refresh:
+        description: "Tvinga ny hämtning mot BörsAPI (ignorerar cache)"
+        required: false
+        default: "false"
+        type: choice
+        options:
+          - "false"
+          - "true"
+
+permissions:
+  contents: write
+
+jobs:
+  run-analysis:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checka ut repo och branch
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+
+      - name: Sätt upp Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: "pip"
+
+      - name: Installera beroenden
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+
+      - name: Kör analyze.py
+        env:
+          BORSAPI_API_KEY: ${{ secrets.BORSAPI_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          FORCE_REFRESH: ${{ inputs.force_refresh }}
+        run: |
+          python analyze.py
+
+      - name: Spara cache, budget, CSV och HTML till branchen
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add -A cache_borsapi borsapi_budget.json dagens_analys.csv index.html 2>/dev/null || true
+          if git diff --staged --quiet; then
+            echo "Inga ändringar att committa."
+          else
+            git commit -m "Uppdatera analys och cache (${GITHUB_RUN_NUMBER})"
+            git pull --rebase origin "${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}" || true
+            git push origin "HEAD:${GITHUB_HEAD_REF:-${GITHUB_REF#refs/heads/}}"
+          fi
