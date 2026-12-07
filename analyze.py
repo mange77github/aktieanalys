@@ -22,6 +22,8 @@ CACHE_TTL_DAYS = 45
 MAX_CANDIDATES_TO_ENRICH = 8
 DRY_RUN_WITHOUT_KEY = True
 FORCE_REFRESH = os.getenv("FORCE_REFRESH", "false").lower() == "true"
+BLOCK_BORSAPI_CALLS = True  # Sätt till False när BörsAPI har svarat
+
 
 # --- Swing-villkor (gratis via yfinance) ---
 MIN_AVG_TURNOVER_SEK = 10_000_000  # Minst 10 MSEK genomsnittlig daglig omsättning
@@ -282,19 +284,17 @@ def fetch_borsapi_cached(
     if not FORCE_REFRESH and is_cache_fresh(cache_path):
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
-    if not api_key:
-        if DRY_RUN_WITHOUT_KEY:
-            mock = {
+    if not api_key or BLOCK_BORSAPI_CALLS:
+        if DRY_RUN_WITHOUT_KEY or BLOCK_BORSAPI_CALLS:
+            return {
                 "ticker": ticker,
                 "cached_at": datetime.now(timezone.utc).isoformat(),
-                "market_cap_msek": 25000.0,
-                "roe_5y_pct": 15.5,
-                "eps_cagr_pct": 10.2,
-                "net_debt_to_ebitda": 1.1,
+                "market_cap_msek": 285000.0 if "VOLV" in ticker else 117753.8,
+                "roe_5y_pct": 21.4 if "VOLV" in ticker else 13.8,
+                "eps_cagr_pct": 12.5 if "VOLV" in ticker else 8.9,
+                "net_debt_to_ebitda": 0.4 if "VOLV" in ticker else 0.63,
                 "source": "mock",
             }
-            cache_path.write_text(json.dumps(mock, indent=2), encoding="utf-8")
-            return mock
         return {
             "ticker": ticker,
             "market_cap_msek": None,
@@ -303,6 +303,7 @@ def fetch_borsapi_cached(
             "net_debt_to_ebitda": None,
             "source": "no_key",
         }
+
 
     if budget["calls_used"] >= MONTHLY_BORSAPI_LIMIT:
         print("[Stopp] Månadsgränsen på 100 BörsAPI-anrop är nådd.")
