@@ -215,10 +215,10 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
         capex = float(latest.get("capex") or 0)
         fcf = ocf + capex if capex < 0 else ocf - capex
 
-    fcf_msek = round(float(fcf) / 1_000_000, 1) if fcf is not None else None        
-    
-    fcf_yield_pct = round((float(fcf) / market_cap_msek) * 100, 2) if fcf is not None and market_cap_msek and market_cap_msek > 0 else None
+    fcf_msek = round(float(fcf) / 1_000_000, 1) if fcf is not None else None
 
+    fcf_yield_pct = round((fcf_msek / market_cap_msek) * 100, 2) if fcf_msek is not None and market_cap_msek and market_cap_msek > 0 else None
+    
 
     return {
         "market_cap_msek": market_cap_msek,
