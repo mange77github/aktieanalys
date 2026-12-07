@@ -1,0 +1,9 @@
+{
+  "ticker": "SKF-B.ST",
+  "cached_at": "2026-12-07T14:23:37.227322+00:00",
+  "market_cap_msek": 117753.79,
+  "roe_5y_pct": 7.93,
+  "eps_cagr_pct": null,
+  "net_debt_to_ebitda": 0.63,
+  "source": "borsapi"
+}
