@@ -149,11 +149,129 @@ def is_cache_fresh(cache_path: Path) -> bool:
         return False
 
 
+def _sum_ttm(reports: list[dict], field: str, report_type: str | None = None) -> float | None:
+    """Summerar senaste 4 kvartalen (rullande 12 månader) eller tar senaste helår."""
+    filtered = [
+        r for r in reports
+        if r.get(field) is not None
+        and (report_type is None or r.get("report_type") == report_type)
+    ]
+    filtered.sort(key=lambda r: (str(r.get("period", "")), str(r.get("report_date", ""))), reverse=True)
+
+    seen = set()
+    unique_reports = []
+    for r in filtered:
+        key = (r.get("period"), r.get("report_type"))
+        if key not in seen:
+            seen.add(key)
+            unique_reports.append(r)
+
+    # Prioritera senaste 4 kvartalen (period_months == 3) för faktiska rullande 12 månader
+    quarters = [r for r in unique_reports if r.get("period_months") == 3][:4]
+    if len(quarters) == 4:
+        return sum(float(q[field]) for q in quarters)
+
+    # Fallback till senaste helårsrapport om färre än 4 kvartal finns
+    annual = [r for r in unique_reports if r.get("period_months") == 12]
+    if annual:
+        return float(annual[0][field])
+
+    return None
+
+
+def map_borsapi_reports(reports_payload: dict, current_price: float | None = None) -> dict:
+    """Mappar /companies/{ticker}/reports till nyckeltal för långsiktig screening."""
+    items = reports_payload.get("data", []) if isinstance(reports_payload, dict) else []
+    if not items:
+        return {
+            "market_cap_msek": None,
+            "roe_5y_pct": None,
+            "eps_cagr_pct": None,
+            "net_debt_to_ebitda": None,
+        }
+
+    sorted_items = sorted(
+        items,
+        key=lambda r: (str(r.get("period", "")), str(r.get("report_date", ""))),
+        reverse=True,
+    )
+    latest = sorted_items[0]
+
+    # 1. Börsvärde (MSEK) om aktieantal och kurs finns
+    shares = latest.get("shares_outstanding") or latest.get("shares_outstanding_average")
+    market_cap_msek = None
+    if shares and current_price:
+        market_cap_msek = round((float(shares) * float(current_price)) / 1_000_000, 2)
+
+    # 2. ROE 5-årssnitt (från upp till 5 senaste helårsrapporter, annars TTM)
+    annual_reports = [
+        r for r in sorted_items
+        if r.get("period_months") == 12
+    ]
+    seen_periods = set()
+    unique_annual = []
+    for r in annual_reports:
+        p = r.get("period")
+        if p not in seen_periods:
+            seen_periods.add(p)
+            unique_annual.append(r)
+
+    roe_values = []
+    for r in unique_annual[:5]:
+        ni = r.get("net_income")
+        eq = r.get("total_equity")
+        if ni is not None and eq is not None and float(eq) > 0:
+            roe_values.append((float(ni) / float(eq)) * 100)
+
+    roe_5y_pct = None
+    if roe_values:
+        roe_5y_pct = round(sum(roe_values) / len(roe_values), 2)
+    else:
+        # Fallback till rullande 12m om helårsrapporter saknas
+        equity = latest.get("total_equity")
+        ni_ttm = _sum_ttm(items, "net_income")
+        if ni_ttm is not None and equity and float(equity) > 0:
+            roe_5y_pct = round((ni_ttm / float(equity)) * 100, 2)
+
+    # 3. EPS-tillväxt (fallback till net_income-tillväxt på årsbasis)
+    eps_cagr_pct = None
+    if len(unique_annual) >= 2:
+        sample = unique_annual[:5]
+        newest_val = sample[0].get("eps") or sample[0].get("net_income")
+        oldest_val = sample[-1].get("eps") or sample[-1].get("net_income")
+        years = len(sample) - 1
+        if newest_val and oldest_val and float(oldest_val) > 0 and float(newest_val) > 0 and years > 0:
+            cagr = ((float(newest_val) / float(oldest_val)) ** (1 / years) - 1) * 100
+            eps_cagr_pct = round(cagr, 2)
+
+    # 4. Nettoskuld / EBITDA
+    st_debt = float(latest.get("short_term_debt") or 0)
+    lt_debt = float(latest.get("long_term_debt") or 0)
+    lease_curr = float(latest.get("lease_liabilities_current") or 0)
+    lease_noncurr = float(latest.get("lease_liabilities_non_current") or 0)
+    cash = float(latest.get("cash_and_equivalents") or 0)
+
+    net_debt = (st_debt + lt_debt + lease_curr + lease_noncurr) - cash
+    ebitda_ttm = _sum_ttm(items, "ebitda")
+
+    net_debt_to_ebitda = None
+    if ebitda_ttm and float(ebitda_ttm) > 0:
+        net_debt_to_ebitda = round(net_debt / float(ebitda_ttm), 2)
+
+    return {
+        "market_cap_msek": market_cap_msek,
+        "roe_5y_pct": roe_5y_pct,
+        "eps_cagr_pct": eps_cagr_pct,
+        "net_debt_to_ebitda": net_debt_to_ebitda,
+    }
+
+
 def fetch_borsapi_cached(
     ticker: str,
     api_key: str | None,
     budget: dict,
     calls_this_run: list[int],
+    current_price: float | None = None,
 ) -> dict:
     """Steg 2: Hämtar fundamentaldata med lokal cache och hårda anropsgränser."""
     CACHE_DIR.mkdir(exist_ok=True)
@@ -220,15 +338,13 @@ def fetch_borsapi_cached(
         calls_this_run[0] += 1
         save_budget(budget)
 
-        _ = resp.json()
-        # Fyll i exakt fältmappning från BörsAPI-svaret här när fältnamnen verifierats
+        raw_payload = resp.json()
+        mapped = map_borsapi_reports(raw_payload, current_price=current_price)
+
         parsed = {
             "ticker": ticker,
             "cached_at": datetime.now(timezone.utc).isoformat(),
-            "market_cap_msek": None,
-            "roe_5y_pct": None,
-            "eps_cagr_pct": None,
-            "net_debt_to_ebitda": None,
+            **mapped,
             "source": "borsapi",
         }
         cache_path.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
@@ -295,6 +411,11 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
     df = pd.DataFrame(rows)
     df.to_csv(CSV_OUT, index=False)
 
+    def fmt(val, suffix: str = "") -> str:
+        if val is None or pd.isna(val):
+            return "–"
+        return f"{val}{suffix}"
+
     updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     table_rows = ""
     for r in rows:
@@ -308,6 +429,10 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
             f"<td>{r['sma200']}</td>"
             f"<td>{r['rsi14']}</td>"
             f"<td>{r['omsattning_20d_msek']}</td>"
+            f"<td>{fmt(r.get('market_cap_msek'))}</td>"
+            f"<td>{fmt(r.get('roe_5y_pct'), '%')}</td>"
+            f"<td>{fmt(r.get('eps_cagr_pct'), '%')}</td>"
+            f"<td>{fmt(r.get('net_debt_to_ebitda'), 'x')}</td>"
             f"<td>{r['source']}</td>"
             f"</tr>\n"
         )
@@ -319,9 +444,9 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
   <title>Börsscreening – Swing & Långsiktigt</title>
   <style>
     body {{ font-family: system-ui, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }}
-    table {{ width: 100%; border-collapse: collapse; margin-top: 1rem; }}
-    th, td {{ padding: 0.6rem 0.8rem; border-bottom: 1px solid #334155; text-align: left; }}
-    th {{ background: #1e293b; }}
+    table {{ width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.9rem; }}
+    th, td {{ padding: 0.6rem 0.7rem; border-bottom: 1px solid #334155; text-align: left; }}
+    th {{ background: #1e293b; white-space: nowrap; }}
     .meta {{ color: #94a3b8; font-size: 0.9rem; }}
   </style>
 </head>
@@ -331,7 +456,19 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
   <table>
     <thead>
       <tr>
-        <th>Ticker</th><th>Spår</th><th>Detalj</th><th>Kurs</th><th>SMA50</th><th>SMA200</th><th>RSI(14)</th><th>Oms. 20d (MSEK)</th><th>Data</th>
+        <th>Ticker</th>
+        <th>Spår</th>
+        <th>Detalj</th>
+        <th>Kurs</th>
+        <th>SMA50</th>
+        <th>SMA200</th>
+        <th>RSI(14)</th>
+        <th>Oms. 20d (MSEK)</th>
+        <th>Börsvärde (MSEK)</th>
+        <th>ROE 5Y</th>
+        <th>EPS CAGR</th>
+        <th>Nettoskuld/EBITDA</th>
+        <th>Data</th>
       </tr>
     </thead>
     <tbody>
@@ -365,6 +502,7 @@ def main() -> None:
             api_key=api_key,
             budget=budget,
             calls_this_run=calls_this_run,
+            current_price=item["kurs"], 
         )
         row = {**item, **fund}
         row["kategori"], row["detalj"] = classify_row(row)
