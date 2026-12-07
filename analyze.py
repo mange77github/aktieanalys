@@ -22,7 +22,7 @@ CACHE_TTL_DAYS = 45
 MAX_CANDIDATES_TO_ENRICH = 8
 DRY_RUN_WITHOUT_KEY = True
 FORCE_REFRESH = os.getenv("FORCE_REFRESH", "false").lower() == "true"
-BLOCK_BORSAPI_CALLS = True  # Sätt till False när BörsAPI har svarat
+BLOCK_BORSAPI_CALLS = False  # Sätt till False när BörsAPI har svarat
 
 
 # --- Swing-villkor (gratis via yfinance) ---
@@ -201,6 +201,8 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
 
 
 def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_this_run: list[int], current_price: float | None = None) -> dict:
+    base_url = "https://borsapi.se" + "/api/v1/companies"
+
     """Steg 2: Hämtar fundamentaldata med cache och radbaserad kvotspärr."""
     CACHE_DIR.mkdir(exist_ok=True)
     cache_path = CACHE_DIR / f"{ticker.replace('/', '_').replace(' ', '_')}.json"
@@ -226,7 +228,7 @@ def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_t
     try:
         clean_ticker = ticker.replace(".ST", "")
         resp = requests.get(
-            f"https://borsapi.se{clean_ticker}/reports",
+            f"{base_url}/{clean_ticker}/reports",
             params={"period_type": "year", "merge": "true", "limit": 5},
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=15,
