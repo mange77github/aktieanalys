@@ -118,6 +118,9 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             if abs(last_close - sma_50) / sma_50 <= 0.05:
                 swing_score += 1
 
+            yf_mcap = getattr(yf.Ticker(ticker).fast_info, "market_cap", None)
+            yf_mcap_msek = round(float(yf_mcap) / 1_000_000, 2) if yf_mcap else None
+
             candidates.append({
                 "ticker": ticker,
                 "kurs": round(last_close, 2),
@@ -164,9 +167,15 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
     unique = [r for r in sorted_items if r.get("period") not in seen and not seen.add(r.get("period"))]
     latest = unique[0]
 
-    # 1. Börsvärde (MSEK)
-    shares = latest.get("shares_outstanding") or latest.get("shares_outstanding_average")
+    # 1. Börsvärde (MSEK) – hämta aktieantal från nyaste rapport där det finns angivet
+    shares = next(
+        (r.get("shares_outstanding") or r.get("shares_outstanding_average")
+         for r in unique
+         if r.get("shares_outstanding") or r.get("shares_outstanding_average")),
+        None,
+    )
     market_cap_msek = round((float(shares) * float(current_price)) / 1_000_000, 2) if shares and current_price else None
+
 
     # 2. ROE 5-årssnitt
     roe_vals = [(float(r["net_income"]) / float(r["total_equity"])) * 100 for r in unique[:5]
@@ -192,12 +201,27 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
     ebitda = latest.get("ebitda")
     net_debt_to_ebitda = round(net_debt / float(ebitda), 2) if ebitda and float(ebitda) > 0 else None
 
+    # 5. Fritt kassaflöde (FCF MSEK) och FCF Yield (%)
+    fcf = latest.get("free_cash_flow")
+    if fcf is None and latest.get("operating_cash_flow") is not None:
+        # Fallback: Operativt kassaflöde minus investeringar (capex är oftast negativt i kassaflödesanalysen)
+        ocf = float(latest.get("operating_cash_flow") or 0)
+        capex = float(latest.get("capex") or 0)
+        fcf = ocf + capex if capex < 0 else ocf - capex
+
+    fcf_msek = round(float(fcf), 1) if fcf is not None else None
+    fcf_yield_pct = round((float(fcf) / market_cap_msek) * 100, 2) if fcf is not None and market_cap_msek and market_cap_msek > 0 else None
+
+
     return {
         "market_cap_msek": market_cap_msek,
         "roe_5y_pct": roe_5y_pct,
         "eps_cagr_pct": eps_cagr_pct,
         "net_debt_to_ebitda": net_debt_to_ebitda,
+        "fcf_msek": fcf_msek,
+        "fcf_yield_pct": fcf_yield_pct,
     }
+
 
 
 def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_this_run: list[int], current_price: float | None = None) -> dict:
@@ -320,6 +344,8 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
             f"<td>{fmt(r.get('roe_5y_pct'), '%')}</td>"
             f"<td>{fmt(r.get('eps_cagr_pct'), '%')}</td>"
             f"<td>{fmt(r.get('net_debt_to_ebitda'), 'x')}</td>"
+            f"<td>{fmt(r.get('fcf_msek'))}</td>"
+            f"<td>{fmt(r.get('fcf_yield_pct'), '%')}</td>"
             f"<td>{r['source']}</td>"
             f"</tr>\n"
         )
@@ -355,6 +381,8 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
         <th>ROE 5Y</th>
         <th>EPS CAGR</th>
         <th>Nettoskuld/EBITDA</th>
+        <th>FCF (MSEK)</th>
+        <th>FCF Yield</th>
         <th>Data</th>
       </tr>
     </thead>
@@ -392,7 +420,10 @@ def main() -> None:
             current_price=item["kurs"],
         )
         row = {**item, **fund}
-        row["kategori"], row["detalj"] = classify_row(row)
+        if row.get("market_cap_msek") is None:
+            row["market_cap_msek"] = item.get("yf_market_cap_msek")
+            row["kategori"], row["detalj"] = classify_row(row)
+
         combined.append(row)
 
     write_outputs(combined, budget)
