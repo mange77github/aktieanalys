@@ -16,7 +16,7 @@ CSV_OUT = Path("dagens_analys.csv")
 HTML_OUT = Path("index.html")
 
 # --- Hårda API-spärrar för BörsAPI ---
-MAX_BORSAPI_CALLS_PER_RUN = 5
+MAX_BORSAPI_CALLS_PER_RUN = 15
 MONTHLY_BORSAPI_LIMIT = 100
 CACHE_TTL_DAYS = 45
 MAX_CANDIDATES_TO_ENRICH = 8
@@ -152,114 +152,45 @@ def is_cache_fresh(cache_path: Path) -> bool:
         return False
 
 
-def _sum_ttm(reports: list[dict], field: str, report_type: str | None = None) -> float | None:
-    """Summerar senaste 4 kvartalen (rullande 12 månader) eller tar senaste helår."""
-    filtered = [
-        r for r in reports
-        if r.get(field) is not None
-        and (report_type is None or r.get("report_type") == report_type)
-    ]
-    filtered.sort(key=lambda r: (str(r.get("period", "")), str(r.get("report_date", ""))), reverse=True)
-
-    seen = set()
-    unique_reports = []
-    for r in filtered:
-        key = (r.get("period"), r.get("report_type"))
-        if key not in seen:
-            seen.add(key)
-            unique_reports.append(r)
-
-    # Prioritera senaste 4 kvartalen (period_months == 3) för faktiska rullande 12 månader
-    quarters = [r for r in unique_reports if r.get("period_months") == 3][:4]
-    if len(quarters) == 4:
-        return sum(float(q[field]) for q in quarters)
-
-    # Fallback till senaste helårsrapport om färre än 4 kvartal finns
-    annual = [r for r in unique_reports if r.get("period_months") == 12]
-    if annual:
-        return float(annual[0][field])
-
-    return None
-
 
 def map_borsapi_reports(reports_payload: dict, current_price: float | None = None) -> dict:
-    """Mappar /companies/{ticker}/reports till nyckeltal för långsiktig screening."""
+    """Mappar sammanslagna helårsrapporter (merge=true) till nyckeltal."""
     items = reports_payload.get("data", []) if isinstance(reports_payload, dict) else []
     if not items:
-        return {
-            "market_cap_msek": None,
-            "roe_5y_pct": None,
-            "eps_cagr_pct": None,
-            "net_debt_to_ebitda": None,
-        }
+        return {"market_cap_msek": None, "roe_5y_pct": None, "eps_cagr_pct": None, "net_debt_to_ebitda": None}
 
-    sorted_items = sorted(
-        items,
-        key=lambda r: (str(r.get("period", "")), str(r.get("report_date", ""))),
-        reverse=True,
-    )
-    latest = sorted_items[0]
+    sorted_items = sorted(items, key=lambda r: (str(r.get("period", "")), str(r.get("report_date", ""))), reverse=True)
+    seen = set()
+    unique = [r for r in sorted_items if r.get("period") not in seen and not seen.add(r.get("period"))]
+    latest = unique[0]
 
-    # 1. Börsvärde (MSEK) om aktieantal och kurs finns
+    # 1. Börsvärde (MSEK)
     shares = latest.get("shares_outstanding") or latest.get("shares_outstanding_average")
-    market_cap_msek = None
-    if shares and current_price:
-        market_cap_msek = round((float(shares) * float(current_price)) / 1_000_000, 2)
+    market_cap_msek = round((float(shares) * float(current_price)) / 1_000_000, 2) if shares and current_price else None
 
-    # 2. ROE 5-årssnitt (från upp till 5 senaste helårsrapporter, annars TTM)
-    annual_reports = [
-        r for r in sorted_items
-        if r.get("period_months") == 12
-    ]
-    seen_periods = set()
-    unique_annual = []
-    for r in annual_reports:
-        p = r.get("period")
-        if p not in seen_periods:
-            seen_periods.add(p)
-            unique_annual.append(r)
+    # 2. ROE 5-årssnitt
+    roe_vals = [(float(r["net_income"]) / float(r["total_equity"])) * 100 for r in unique[:5]
+                if r.get("net_income") is not None and r.get("total_equity") and float(r["total_equity"]) > 0]
+    roe_5y_pct = round(sum(roe_vals) / len(roe_vals), 2) if roe_vals else None
 
-    roe_values = []
-    for r in unique_annual[:5]:
-        ni = r.get("net_income")
-        eq = r.get("total_equity")
-        if ni is not None and eq is not None and float(eq) > 0:
-            roe_values.append((float(ni) / float(eq)) * 100)
-
-    roe_5y_pct = None
-    if roe_values:
-        roe_5y_pct = round(sum(roe_values) / len(roe_values), 2)
-    else:
-        # Fallback till rullande 12m om helårsrapporter saknas
-        equity = latest.get("total_equity")
-        ni_ttm = _sum_ttm(items, "net_income")
-        if ni_ttm is not None and equity and float(equity) > 0:
-            roe_5y_pct = round((ni_ttm / float(equity)) * 100, 2)
-
-    # 3. EPS-tillväxt (fallback till net_income-tillväxt på årsbasis)
+    # 3. EPS-tillväxt (CAGR)
     eps_cagr_pct = None
-    if len(unique_annual) >= 2:
-        sample = unique_annual[:5]
-        newest_val = sample[0].get("eps") or sample[0].get("net_income")
-        oldest_val = sample[-1].get("eps") or sample[-1].get("net_income")
-        years = len(sample) - 1
-        if newest_val and oldest_val and float(oldest_val) > 0 and float(newest_val) > 0 and years > 0:
-            cagr = ((float(newest_val) / float(oldest_val)) ** (1 / years) - 1) * 100
-            eps_cagr_pct = round(cagr, 2)
+    if len(unique) >= 2:
+        sample = unique[:5]
+        new_v = sample[0].get("eps") or sample[0].get("net_income")
+        old_v = sample[-1].get("eps") or sample[-1].get("net_income")
+        yrs = len(sample) - 1
+        if new_v and old_v and float(old_v) > 0 and float(new_v) > 0 and yrs > 0:
+            eps_cagr_pct = round(((float(new_v) / float(old_v)) ** (1 / yrs) - 1) * 100, 2)
 
     # 4. Nettoskuld / EBITDA
-    st_debt = float(latest.get("short_term_debt") or 0)
-    lt_debt = float(latest.get("long_term_debt") or 0)
-    lease_curr = float(latest.get("lease_liabilities_current") or 0)
-    lease_noncurr = float(latest.get("lease_liabilities_non_current") or 0)
-    cash = float(latest.get("cash_and_equivalents") or 0)
-
-    net_debt = (st_debt + lt_debt + lease_curr + lease_noncurr) - cash
-    ebitda_ttm = _sum_ttm(items, "ebitda")
-
-    net_debt_to_ebitda = None
-    if ebitda_ttm and float(ebitda_ttm) > 0:
-        net_debt_to_ebitda = round(net_debt / float(ebitda_ttm), 2)
+    net_debt = (
+        float(latest.get("short_term_debt") or 0) + float(latest.get("long_term_debt") or 0) +
+        float(latest.get("lease_liabilities_current") or 0) + float(latest.get("lease_liabilities_non_current") or 0) -
+        float(latest.get("cash_and_equivalents") or 0)
+    )
+    ebitda = latest.get("ebitda")
+    net_debt_to_ebitda = round(net_debt / float(ebitda), 2) if ebitda and float(ebitda) > 0 else None
 
     return {
         "market_cap_msek": market_cap_msek,
@@ -269,99 +200,51 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
     }
 
 
-def fetch_borsapi_cached(
-    ticker: str,
-    api_key: str | None,
-    budget: dict,
-    calls_this_run: list[int],
-    current_price: float | None = None,
-) -> dict:
-    """Steg 2: Hämtar fundamentaldata med lokal cache och hårda anropsgränser."""
+def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_this_run: list[int], current_price: float | None = None) -> dict:
+    """Steg 2: Hämtar fundamentaldata med cache och radbaserad kvotspärr."""
     CACHE_DIR.mkdir(exist_ok=True)
-    safe_name = ticker.replace("/", "_").replace(" ", "_")
-    cache_path = CACHE_DIR / f"{safe_name}.json"
+    cache_path = CACHE_DIR / f"{ticker.replace('/', '_').replace(' ', '_')}.json"
 
     if not FORCE_REFRESH and is_cache_fresh(cache_path):
         return json.loads(cache_path.read_text(encoding="utf-8"))
 
     if not api_key or BLOCK_BORSAPI_CALLS:
-        if DRY_RUN_WITHOUT_KEY or BLOCK_BORSAPI_CALLS:
-            return {
-                "ticker": ticker,
-                "cached_at": datetime.now(timezone.utc).isoformat(),
-                "market_cap_msek": 285000.0 if "VOLV" in ticker else 117753.8,
-                "roe_5y_pct": 21.4 if "VOLV" in ticker else 13.8,
-                "eps_cagr_pct": 12.5 if "VOLV" in ticker else 8.9,
-                "net_debt_to_ebitda": 0.4 if "VOLV" in ticker else 0.63,
-                "source": "mock",
-            }
         return {
             "ticker": ticker,
-            "market_cap_msek": None,
-            "roe_5y_pct": None,
-            "eps_cagr_pct": None,
-            "net_debt_to_ebitda": None,
-            "source": "no_key",
+            "cached_at": datetime.now(timezone.utc).isoformat(),
+            "market_cap_msek": 285000.0 if "VOLV" in ticker else 117753.8,
+            "roe_5y_pct": 21.4 if "VOLV" in ticker else 13.8,
+            "eps_cagr_pct": 12.5 if "VOLV" in ticker else 8.9,
+            "net_debt_to_ebitda": 0.4 if "VOLV" in ticker else 0.63,
+            "source": "mock",
         }
 
-
-    if budget["calls_used"] >= MONTHLY_BORSAPI_LIMIT:
-        print("[Stopp] Månadsgränsen på 100 BörsAPI-anrop är nådd.")
-        return {
-            "ticker": ticker,
-            "market_cap_msek": None,
-            "roe_5y_pct": None,
-            "eps_cagr_pct": None,
-            "net_debt_to_ebitda": None,
-            "source": "budget_cap",
-        }
-
-    if calls_this_run[0] >= MAX_BORSAPI_CALLS_PER_RUN:
-        print(f"[Stopp] Max {MAX_BORSAPI_CALLS_PER_RUN} BörsAPI-anrop per körning nått.")
-        return {
-            "ticker": ticker,
-            "market_cap_msek": None,
-            "roe_5y_pct": None,
-            "eps_cagr_pct": None,
-            "net_debt_to_ebitda": None,
-            "source": "run_cap",
-        }
+    if budget["calls_used"] + 5 > MONTHLY_BORSAPI_LIMIT or calls_this_run[0] + 5 > MAX_BORSAPI_ROWS_PER_RUN:
+        print("[Stopp] Kvotgräns för BörsAPI-rader nådd.")
+        return {"ticker": ticker, "market_cap_msek": None, "roe_5y_pct": None, "eps_cagr_pct": None, "net_debt_to_ebitda": None, "source": "cap"}
 
     try:
         clean_ticker = ticker.replace(".ST", "")
         resp = requests.get(
-            f"https://borsapi.se/api/v1/companies/{clean_ticker}/reports",
+            f"https://borsapi.se{clean_ticker}/reports",
+            params={"period_type": "year", "merge": "true", "limit": 5},
             headers={"Authorization": f"Bearer {api_key}"},
             timeout=15,
         )
         resp.raise_for_status()
 
-        budget["calls_used"] += 1
-        calls_this_run[0] += 1
+        raw_payload = resp.json()
+        quota_cost = max(1, len(raw_payload.get("data", [])) if isinstance(raw_payload, dict) else 0)
+        budget["calls_used"] += quota_cost
+        calls_this_run[0] += quota_cost
         save_budget(budget)
 
-        raw_payload = resp.json()
-        mapped = map_borsapi_reports(raw_payload, current_price=current_price)
-
-        parsed = {
-            "ticker": ticker,
-            "cached_at": datetime.now(timezone.utc).isoformat(),
-            **mapped,
-            "source": "borsapi",
-        }
+        parsed = {"ticker": ticker, "cached_at": datetime.now(timezone.utc).isoformat(), **map_borsapi_reports(raw_payload, current_price), "source": "borsapi"}
         cache_path.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
         return parsed
     except Exception as exc:
         print(f"[BörsAPI-fel] {ticker}: {exc}")
-        return {
-            "ticker": ticker,
-            "market_cap_msek": None,
-            "roe_5y_pct": None,
-            "eps_cagr_pct": None,
-            "net_debt_to_ebitda": None,
-            "source": "error",
-        }
-
+        return {"ticker": ticker, "market_cap_msek": None, "roe_5y_pct": None, "eps_cagr_pct": None, "net_debt_to_ebitda": None, "source": "error"}
 
 def evaluate_long_term(row: dict) -> tuple[bool, str]:
     mcap = row.get("market_cap_msek")
@@ -504,7 +387,7 @@ def main() -> None:
             api_key=api_key,
             budget=budget,
             calls_this_run=calls_this_run,
-            current_price=item["kurs"], 
+            current_price=item["kurs"],
         )
         row = {**item, **fund}
         row["kategori"], row["detalj"] = classify_row(row)
