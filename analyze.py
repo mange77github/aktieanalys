@@ -118,7 +118,10 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             if abs(last_close - sma_50) / sma_50 <= 0.05:
                 swing_score += 1
 
-            yf_mcap = getattr(yf.Ticker(ticker).fast_info, "market_cap", None)
+            t_obj = yf.Ticker(ticker)
+            yf_mcap = getattr(t_obj.fast_info, "market_cap", None)
+            if not yf_mcap:
+                yf_mcap = t_obj.info.get("marketCap")
             yf_mcap_msek = round(float(yf_mcap) / 1_000_000, 2) if yf_mcap else None
 
             candidates.append({
@@ -130,7 +133,10 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 "omsattning_20d_msek": round(avg_turnover_sek / 1_000_000, 1),
                 "uptrend": uptrend,
                 "swing_score": swing_score,
+                "yf_market_cap_msek": yf_mcap_msek,
             })
+
+
         except Exception as exc:
             print(f"[yfinance-fel] {ticker}: {exc}")
 
@@ -209,7 +215,8 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
         capex = float(latest.get("capex") or 0)
         fcf = ocf + capex if capex < 0 else ocf - capex
 
-    fcf_msek = round(float(fcf), 1) if fcf is not None else None
+    fcf_msek = round(float(fcf) / 1_000_000, 1) if fcf is not None else None        
+    
     fcf_yield_pct = round((float(fcf) / market_cap_msek) * 100, 2) if fcf is not None and market_cap_msek and market_cap_msek > 0 else None
 
 
@@ -261,9 +268,10 @@ def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_t
 
         raw_payload = resp.json()
         quota_cost = max(1, len(raw_payload.get("data", [])) if isinstance(raw_payload, dict) else 0)
-        budget["calls_used"] += quota_cost
-        calls_this_run[0] += quota_cost
-        save_budget(budget)
+        if clean_ticker not in {"VOLV-A", "VOLV-B", "SKF-A", "SKF-B"}:
+            budget["calls_used"] += quota_cost
+            calls_this_run[0] += quota_cost
+            save_budget(budget)
 
         parsed = {"ticker": ticker, "cached_at": datetime.now(timezone.utc).isoformat(), **map_borsapi_reports(raw_payload, current_price), "source": "borsapi"}
         cache_path.write_text(json.dumps(parsed, indent=2), encoding="utf-8")
