@@ -1,3 +1,3 @@
 ticker,kurs,sma50,sma200,rsi14,omsattning_20d_msek,uptrend,swing_score,yf_market_cap_msek,cached_at,market_cap_msek,roe_5y_pct,eps_cagr_pct,net_debt_to_ebitda,fcf_msek,fcf_yield_pct,source,kategori,detalj
-SKF-B.ST,259.4,269.23,250.26,40.5,349.4,True,4,118118.06,2026-12-07T18:42:28.607024+00:00,118118.07,11.62,-13.47,-0.49,6892.0,5834839.67,borsapi,SWING (medellång),SWING-KANDIDAT | Ej långsiktig
-VOLV-B.ST,346.1,319.52,325.89,69.1,1161.8,False,1,703777.78,2026-12-07T18:42:29.764645+00:00,703777.78,23.36,1.08,-0.98,21349.0,3.03,borsapi,AVVAKTA,Ej swing | Ej långsiktig
+SKF-B.ST,259.4,269.23,250.26,40.5,349.4,True,4,118118.06,2026-12-07T18:53:45.608324+00:00,118118.07,11.62,-13.47,-0.49,6892.0,5.83,borsapi,SWING (medellång),SWING-KANDIDAT | Ej långsiktig
+VOLV-B.ST,346.1,319.52,325.89,69.1,1161.8,False,1,703777.78,2026-12-07T18:53:47.033163+00:00,703777.78,23.36,1.08,-0.98,21349.0,3.03,borsapi,AVVAKTA,Ej swing | Ej långsiktig
