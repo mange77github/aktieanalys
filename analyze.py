@@ -148,6 +148,7 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 "uptrend": uptrend,
                 "swing_score": swing_score,
                 "yf_market_cap_msek": yf_mcap_msek,
+                "chart": chart_data,
             })
 
 
