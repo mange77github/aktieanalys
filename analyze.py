@@ -124,6 +124,20 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 yf_mcap = t_obj.info.get("marketCap")
             yf_mcap_msek = round(float(yf_mcap) / 1_000_000, 2) if yf_mcap else None
 
+            # Förbered data för Plotly-graf (senaste 180 handelsdagarna för snabb laddning)
+            tail_n = 180
+            sma50_series = close.rolling(50).mean()
+            sma200_series = close.rolling(200).mean()
+            chart_data = {
+                "dates": [d.strftime("%Y-%m-%d") for d in hist.index[-tail_n:]],
+                "open": [round(float(x), 2) for x in hist["Open"].iloc[-tail_n:]],
+                "high": [round(float(x), 2) for x in hist["High"].iloc[-tail_n:]],
+                "low": [round(float(x), 2) for x in hist["Low"].iloc[-tail_n:]],
+                "close": [round(float(x), 2) for x in close.iloc[-tail_n:]],
+                "sma50": [round(float(x), 2) if pd.notna(x) else None for x in sma50_series.iloc[-tail_n:]],
+                "sma200": [round(float(x), 2) if pd.notna(x) else None for x in sma200_series.iloc[-tail_n:]],
+            }
+
             candidates.append({
                 "ticker": ticker,
                 "kurs": round(last_close, 2),
@@ -333,7 +347,9 @@ def classify_row(row: dict) -> tuple[str, str]:
 
 
 def write_outputs(rows: list[dict], budget: dict) -> None:
-    df = pd.DataFrame(rows)
+    # Spara CSV utan den tunga graf-listan
+    export_rows = [{k: v for k, v in r.items() if k != "chart"} for r in rows]
+    df = pd.DataFrame(export_rows)
     df.to_csv(CSV_OUT, index=False)
 
     def fmt(val, suffix: str = "") -> str:
@@ -341,19 +357,27 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
             return "–"
         return f"{val}{suffix}"
 
+    def badge_class(kat: str) -> str:
+        if "SWING + LÅNGSIKTIG" in kat:
+            return "badge-green"
+        if "SWING" in kat or "LÅNGSIKTIG" in kat:
+            return "badge-blue"
+        if "BEVAKNING" in kat:
+            return "badge-amber"
+        return "badge-gray"
+
     updated_at = datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     table_rows = ""
-    for r in rows:
+    cards_html = ""
+
+    for idx, r in enumerate(rows):
+        b_cls = badge_class(r["kategori"])
         table_rows += (
             f"<tr>"
-            f"<td><strong>{r['ticker']}</strong></td>"
-            f"<td>{r['kategori']}</td>"
-            f"<td>{r['detalj']}</td>"
+            f"<td><a href='#card-{idx}' class='ticker-link'><strong>{r['ticker']}</strong></a></td>"
+            f"<td><span class='badge {b_cls}'>{r['kategori']}</span></td>"
             f"<td>{r['kurs']}</td>"
-            f"<td>{r['sma50']}</td>"
-            f"<td>{r['sma200']}</td>"
             f"<td>{r['rsi14']}</td>"
-            f"<td>{r['omsattning_20d_msek']}</td>"
             f"<td>{fmt(r.get('market_cap_msek'))}</td>"
             f"<td>{fmt(r.get('roe_5y_pct'), '%')}</td>"
             f"<td>{fmt(r.get('eps_cagr_pct'), '%')}</td>"
@@ -361,51 +385,148 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
             f"<td>{fmt(r.get('ocf_msek'))}</td>"
             f"<td>{fmt(r.get('fcf_msek'))}</td>"
             f"<td>{fmt(r.get('fcf_yield_pct'), '%')}</td>"
-            f"<td>{r['source']}</td>"
             f"</tr>\n"
         )
+
+        chart_id = f"chart-{idx}"
+        chart_json = json.dumps(r.get("chart") or {})
+
+        cards_html += f"""
+        <div class="card" id="card-{idx}">
+            <div class="card-header">
+                <div>
+                    <h2>{r['ticker']} — {r['kurs']} SEK</h2>
+                    <span class="sub-detail">{r['detalj']} | Källa: {r['source']}</span>
+                </div>
+                <span class="badge {b_cls}">{r['kategori']}</span>
+            </div>
+            <div class="metrics">
+                <span><strong>RSI(14):</strong> {r['rsi14']}</span> |
+                <span><strong>SMA50:</strong> {r['sma50']}</span> |
+                <span><strong>SMA200:</strong> {r['sma200']}</span> |
+                <span><strong>Oms. 20d:</strong> {r['omsattning_20d_msek']} MSEK</span> |
+                <span><strong>Börsvärde:</strong> {fmt(r.get('market_cap_msek'), ' MSEK')}</span><br>
+                <span><strong>ROE 5Y:</strong> {fmt(r.get('roe_5y_pct'), '%')}</span> |
+                <span><strong>EPS CAGR:</strong> {fmt(r.get('eps_cagr_pct'), '%')}</span> |
+                <span><strong>Nettoskuld/EBITDA:</strong> {fmt(r.get('net_debt_to_ebitda'), 'x')}</span> |
+                <span><strong>OCF:</strong> {fmt(r.get('ocf_msek'), ' MSEK')}</span> |
+                <span><strong>FCF:</strong> {fmt(r.get('fcf_msek'), ' MSEK')}</span> |
+                <span><strong>FCF Yield:</strong> {fmt(r.get('fcf_yield_pct'), '%')}</span>
+            </div>
+            <div id="{chart_id}" class="plotly-chart"></div>
+            <script>
+                (function() {{
+                    const c = {chart_json};
+                    if (!c.dates || !c.dates.length) return;
+                    const traces = [
+                        {{
+                            x: c.dates,
+                            open: c.open,
+                            high: c.high,
+                            low: c.low,
+                            close: c.close,
+                            type: 'candlestick',
+                            name: 'Kurs',
+                            increasing: {{ line: {{ color: '#16a34a' }} }},
+                            decreasing: {{ line: {{ color: '#dc2626' }} }}
+                        }},
+                        {{
+                            x: c.dates,
+                            y: c.sma50,
+                            type: 'scatter',
+                            mode: 'lines',
+                            name: 'SMA 50',
+                            line: {{ color: '#0066cc', width: 1.5 }}
+                        }},
+                        {{
+                            x: c.dates,
+                            y: c.sma200,
+                            type: 'scatter',
+                            mode: 'lines',
+                            name: 'SMA 200',
+                            line: {{ color: '#ea580c', width: 1.5 }}
+                        }}
+                    ];
+                    const layout = {{
+                        margin: {{ t: 20, r: 20, b: 35, l: 50 }},
+                        xaxis: {{ rangeslider: {{ visible: false }}, gridcolor: '#eef2f6' }},
+                        yaxis: {{ gridcolor: '#eef2f6' }},
+                        paper_bgcolor: 'white',
+                        plot_bgcolor: 'white',
+                        legend: {{ orientation: 'h', y: 1.12 }}
+                    }};
+                    Plotly.newPlot('{chart_id}', traces, layout, {{ responsive: true }});
+                }})();
+            </script>
+        </div>
+        """
 
     html = f"""<!doctype html>
 <html lang="sv">
 <head>
   <meta charset="utf-8">
-  <title>Börsscreening – Swing & Långsiktigt</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Daglig Börsscreening – Swing & Långsiktigt</title>
+  <script src="https://plot.ly" charset="utf-8"></script>
   <style>
-    body {{ font-family: system-ui, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }}
-    table {{ width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.9rem; }}
-    th, td {{ padding: 0.6rem 0.7rem; border-bottom: 1px solid #334155; text-align: left; }}
-    th {{ background: #1e293b; white-space: nowrap; }}
-    .meta {{ color: #94a3b8; font-size: 0.9rem; }}
+    body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f6f9; color: #222; max-width: 1100px; margin: 0 auto; padding: 20px; }}
+    header {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; border-bottom: 2px solid #ddd; padding-bottom: 12px; }}
+    h1 {{ margin: 0 0 4px 0; font-size: 1.6rem; }}
+    .meta {{ color: #555; font-size: 0.9rem; }}
+    .btn {{ background: #0066cc; color: white; padding: 10px 15px; text-decoration: none; border-radius: 5px; font-weight: bold; font-size: 0.9rem; }}
+    .btn:hover {{ background: #0052a3; }}
+    .summary-card {{ background: white; padding: 16px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); margin-bottom: 25px; overflow-x: auto; }}
+    table {{ width: 100%; border-collapse: collapse; font-size: 0.88rem; }}
+    th, td {{ padding: 0.55rem 0.65rem; border-bottom: 1px solid #e5e7eb; text-align: left; white-space: nowrap; }}
+    th {{ background: #eef2f6; color: #334155; }}
+    .ticker-link {{ color: #0066cc; text-decoration: none; }}
+    .ticker-link:hover {{ text-decoration: underline; }}
+    .card {{ background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); margin-bottom: 25px; }}
+    .card-header {{ display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }}
+    .card-header h2 {{ margin: 0 0 4px 0; font-size: 1.25rem; }}
+    .sub-detail {{ color: #64748b; font-size: 0.85rem; }}
+    .metrics {{ background: #eef2f6; padding: 12px; border-radius: 6px; font-size: 0.9rem; margin-bottom: 15px; line-height: 1.7; }}
+    .plotly-chart {{ height: 380px; width: 100%; }}
+    .badge {{ display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }}
+    .badge-green {{ background: #dcfce7; color: #166534; }}
+    .badge-blue {{ background: #dbeafe; color: #1e40af; }}
+    .badge-amber {{ background: #fef3c7; color: #92400e; }}
+    .badge-gray {{ background: #f1f5f9; color: #475569; }}
   </style>
 </head>
 <body>
-  <h1>Daglig Börsscreening</h1>
-  <p class="meta">Senast uppdaterad: {updated_at} | BörsAPI-anrop ({budget['month']}): {budget['calls_used']}/{MONTHLY_BORSAPI_LIMIT}</p>
-  <table>
-    <thead>
-      <tr>
-        <th>Ticker</th>
-        <th>Spår</th>
-        <th>Detalj</th>
-        <th>Kurs</th>
-        <th>SMA50</th>
-        <th>SMA200</th>
-        <th>RSI(14)</th>
-        <th>Oms. 20d (MSEK)</th>
-        <th>Börsvärde (MSEK)</th>
-        <th>ROE 5Y</th>
-        <th>EPS CAGR</th>
-        <th>Nettoskuld/EBITDA</th>
-        <th>OCF (MSEK)</th>
-        <th>FCF (MSEK)</th>
-        <th>FCF Yield</th>
-        <th>Data</th>
-      </tr>
-    </thead>
-    <tbody>
-      {table_rows}
-    </tbody>
-  </table>
+  <header>
+    <div>
+      <h1>Daglig Teknisk & Finansiell Analys</h1>
+      <div class="meta">Uppdaterad: {updated_at} | BörsAPI-kvot ({budget['month']}): {budget['calls_used']}/{MONTHLY_BORSAPI_LIMIT}</div>
+    </div>
+    <a href="{CSV_OUT.name}" download class="btn">Ladda ner CSV (Excel)</a>
+  </header>
+
+  <div class="summary-card">
+    <table>
+      <thead>
+        <tr>
+          <th>Ticker</th>
+          <th>Spår</th>
+          <th>Kurs</th>
+          <th>RSI(14)</th>
+          <th>Börsvärde</th>
+          <th>ROE 5Y</th>
+          <th>EPS CAGR</th>
+          <th>NS/EBITDA</th>
+          <th>OCF</th>
+          <th>FCF</th>
+          <th>FCF Yield</th>
+        </tr>
+      </thead>
+      <tbody>
+        {table_rows}
+      </tbody>
+    </table>
+  </div>
+
+  {cards_html}
 </body>
 </html>
 """
