@@ -208,8 +208,8 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
     net_debt_to_ebitda = round(net_debt / float(ebitda), 2) if ebitda and float(ebitda) > 0 else None
     
     # 5. Operativt kassaflöde (OCF MSEK)
-        raw_ocf = latest.get("operating_cash_flow")
-        ocf_msek = round(float(raw_ocf) / 1_000_000, 1) if raw_ocf is not None else None
+    raw_ocf = latest.get("operating_cash_flow")
+    ocf_msek = round(float(raw_ocf) / 1_000_000, 1) if raw_ocf is not None else None
 
 
     # 6. Fritt kassaflöde (FCF MSEK) och FCF Yield (%)
