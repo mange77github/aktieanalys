@@ -467,7 +467,7 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>Daglig Börsscreening – Swing & Långsiktigt</title>
-  <script src="https://plot.ly" charset="utf-8"></script>
+  <script src="https://cdn.plot.ly/plotly-2.35.2.min.js" charset="utf-8"></script>
   <style>
     body {{ font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f6f9; color: #222; max-width: 1100px; margin: 0 auto; padding: 20px; }}
     header {{ display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; border-bottom: 2px solid #ddd; padding-bottom: 12px; }}
