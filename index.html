@@ -2,44 +2,205 @@
 <html lang="sv">
 <head>
   <meta charset="utf-8">
-  <title>Börsscreening – Swing & Långsiktigt</title>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Daglig Börsscreening – Swing & Långsiktigt</title>
+  <script src="https://plot.ly" charset="utf-8"></script>
   <style>
-    body { font-family: system-ui, sans-serif; margin: 2rem; background: #0f172a; color: #e2e8f0; }
-    table { width: 100%; border-collapse: collapse; margin-top: 1rem; font-size: 0.9rem; }
-    th, td { padding: 0.6rem 0.7rem; border-bottom: 1px solid #334155; text-align: left; }
-    th { background: #1e293b; white-space: nowrap; }
-    .meta { color: #94a3b8; font-size: 0.9rem; }
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; background: #f4f6f9; color: #222; max-width: 1100px; margin: 0 auto; padding: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; flex-wrap: wrap; gap: 12px; margin-bottom: 20px; border-bottom: 2px solid #ddd; padding-bottom: 12px; }
+    h1 { margin: 0 0 4px 0; font-size: 1.6rem; }
+    .meta { color: #555; font-size: 0.9rem; }
+    .btn { background: #0066cc; color: white; padding: 10px 15px; text-decoration: none; border-radius: 5px; font-weight: bold; font-size: 0.9rem; }
+    .btn:hover { background: #0052a3; }
+    .summary-card { background: white; padding: 16px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); margin-bottom: 25px; overflow-x: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; }
+    th, td { padding: 0.55rem 0.65rem; border-bottom: 1px solid #e5e7eb; text-align: left; white-space: nowrap; }
+    th { background: #eef2f6; color: #334155; }
+    .ticker-link { color: #0066cc; text-decoration: none; }
+    .ticker-link:hover { text-decoration: underline; }
+    .card { background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 5px rgba(0,0,0,0.08); margin-bottom: 25px; }
+    .card-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 10px; margin-bottom: 12px; }
+    .card-header h2 { margin: 0 0 4px 0; font-size: 1.25rem; }
+    .sub-detail { color: #64748b; font-size: 0.85rem; }
+    .metrics { background: #eef2f6; padding: 12px; border-radius: 6px; font-size: 0.9rem; margin-bottom: 15px; line-height: 1.7; }
+    .plotly-chart { height: 380px; width: 100%; }
+    .badge { display: inline-block; padding: 4px 10px; border-radius: 999px; font-size: 0.78rem; font-weight: 700; }
+    .badge-green { background: #dcfce7; color: #166534; }
+    .badge-blue { background: #dbeafe; color: #1e40af; }
+    .badge-amber { background: #fef3c7; color: #92400e; }
+    .badge-gray { background: #f1f5f9; color: #475569; }
   </style>
 </head>
 <body>
-  <h1>Daglig Börsscreening</h1>
-  <p class="meta">Senast uppdaterad: 2026-12-09 21:00 UTC | BörsAPI-anrop (2026-12): 0/100</p>
-  <table>
-    <thead>
-      <tr>
-        <th>Ticker</th>
-        <th>Spår</th>
-        <th>Detalj</th>
-        <th>Kurs</th>
-        <th>SMA50</th>
-        <th>SMA200</th>
-        <th>RSI(14)</th>
-        <th>Oms. 20d (MSEK)</th>
-        <th>Börsvärde (MSEK)</th>
-        <th>ROE 5Y</th>
-        <th>EPS CAGR</th>
-        <th>Nettoskuld/EBITDA</th>
-        <th>OCF (MSEK)</th>
-        <th>FCF (MSEK)</th>
-        <th>FCF Yield</th>
-        <th>Data</th>
-      </tr>
-    </thead>
-    <tbody>
-      <tr><td><strong>SKF-B.ST</strong></td><td>SWING (medellång)</td><td>SWING-KANDIDAT | Ej långsiktig</td><td>264.5</td><td>269.04</td><td>250.38</td><td>42.2</td><td>348.0</td><td>120440.36</td><td>11.62%</td><td>-13.47%</td><td>-0.49x</td><td>8392.0</td><td>6892.0</td><td>5.72%</td><td>borsapi</td></tr>
-<tr><td><strong>VOLV-B.ST</strong></td><td>AVVAKTA</td><td>Ej swing | Ej långsiktig</td><td>348.7</td><td>320.43</td><td>325.97</td><td>69.3</td><td>1133.9</td><td>709064.77</td><td>23.36%</td><td>1.08%</td><td>-0.98x</td><td>45595.0</td><td>21349.0</td><td>3.01%</td><td>borsapi</td></tr>
+  <header>
+    <div>
+      <h1>Daglig Teknisk & Finansiell Analys</h1>
+      <div class="meta">Uppdaterad: 2026-12-09 21:21 UTC | BörsAPI-kvot (2026-12): 0/100</div>
+    </div>
+    <a href="dagens_analys.csv" download class="btn">Ladda ner CSV (Excel)</a>
+  </header>
 
-    </tbody>
-  </table>
+  <div class="summary-card">
+    <table>
+      <thead>
+        <tr>
+          <th>Ticker</th>
+          <th>Spår</th>
+          <th>Kurs</th>
+          <th>RSI(14)</th>
+          <th>Börsvärde</th>
+          <th>ROE 5Y</th>
+          <th>EPS CAGR</th>
+          <th>NS/EBITDA</th>
+          <th>OCF</th>
+          <th>FCF</th>
+          <th>FCF Yield</th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr><td><a href='#card-0' class='ticker-link'><strong>SKF-B.ST</strong></a></td><td><span class='badge badge-blue'>SWING (medellång)</span></td><td>264.5</td><td>42.2</td><td>120440.36</td><td>11.62%</td><td>-13.47%</td><td>-0.49x</td><td>8392.0</td><td>6892.0</td><td>5.72%</td></tr>
+<tr><td><a href='#card-1' class='ticker-link'><strong>VOLV-B.ST</strong></a></td><td><span class='badge badge-gray'>AVVAKTA</span></td><td>348.7</td><td>69.3</td><td>709064.77</td><td>23.36%</td><td>1.08%</td><td>-0.98x</td><td>45595.0</td><td>21349.0</td><td>3.01%</td></tr>
+
+      </tbody>
+    </table>
+  </div>
+
+  
+        <div class="card" id="card-0">
+            <div class="card-header">
+                <div>
+                    <h2>SKF-B.ST — 264.5 SEK</h2>
+                    <span class="sub-detail">SWING-KANDIDAT | Ej långsiktig | Källa: borsapi</span>
+                </div>
+                <span class="badge badge-blue">SWING (medellång)</span>
+            </div>
+            <div class="metrics">
+                <span><strong>RSI(14):</strong> 42.2</span> |
+                <span><strong>SMA50:</strong> 269.04</span> |
+                <span><strong>SMA200:</strong> 250.38</span> |
+                <span><strong>Oms. 20d:</strong> 348.0 MSEK</span> |
+                <span><strong>Börsvärde:</strong> 120440.36 MSEK</span><br>
+                <span><strong>ROE 5Y:</strong> 11.62%</span> |
+                <span><strong>EPS CAGR:</strong> -13.47%</span> |
+                <span><strong>Nettoskuld/EBITDA:</strong> -0.49x</span> |
+                <span><strong>OCF:</strong> 8392.0 MSEK</span> |
+                <span><strong>FCF:</strong> 6892.0 MSEK</span> |
+                <span><strong>FCF Yield:</strong> 5.72%</span>
+            </div>
+            <div id="chart-0" class="plotly-chart"></div>
+            <script>
+                (function() {
+                    const c = {};
+                    if (!c.dates || !c.dates.length) return;
+                    const traces = [
+                        {
+                            x: c.dates,
+                            open: c.open,
+                            high: c.high,
+                            low: c.low,
+                            close: c.close,
+                            type: 'candlestick',
+                            name: 'Kurs',
+                            increasing: { line: { color: '#16a34a' } },
+                            decreasing: { line: { color: '#dc2626' } }
+                        },
+                        {
+                            x: c.dates,
+                            y: c.sma50,
+                            type: 'scatter',
+                            mode: 'lines',
+                            name: 'SMA 50',
+                            line: { color: '#0066cc', width: 1.5 }
+                        },
+                        {
+                            x: c.dates,
+                            y: c.sma200,
+                            type: 'scatter',
+                            mode: 'lines',
+                            name: 'SMA 200',
+                            line: { color: '#ea580c', width: 1.5 }
+                        }
+                    ];
+                    const layout = {
+                        margin: { t: 20, r: 20, b: 35, l: 50 },
+                        xaxis: { rangeslider: { visible: false }, gridcolor: '#eef2f6' },
+                        yaxis: { gridcolor: '#eef2f6' },
+                        paper_bgcolor: 'white',
+                        plot_bgcolor: 'white',
+                        legend: { orientation: 'h', y: 1.12 }
+                    };
+                    Plotly.newPlot('chart-0', traces, layout, { responsive: true });
+                })();
+            </script>
+        </div>
+        
+        <div class="card" id="card-1">
+            <div class="card-header">
+                <div>
+                    <h2>VOLV-B.ST — 348.7 SEK</h2>
+                    <span class="sub-detail">Ej swing | Ej långsiktig | Källa: borsapi</span>
+                </div>
+                <span class="badge badge-gray">AVVAKTA</span>
+            </div>
+            <div class="metrics">
+                <span><strong>RSI(14):</strong> 69.3</span> |
+                <span><strong>SMA50:</strong> 320.43</span> |
+                <span><strong>SMA200:</strong> 325.97</span> |
+                <span><strong>Oms. 20d:</strong> 1133.9 MSEK</span> |
+                <span><strong>Börsvärde:</strong> 709064.77 MSEK</span><br>
+                <span><strong>ROE 5Y:</strong> 23.36%</span> |
+                <span><strong>EPS CAGR:</strong> 1.08%</span> |
+                <span><strong>Nettoskuld/EBITDA:</strong> -0.98x</span> |
+                <span><strong>OCF:</strong> 45595.0 MSEK</span> |
+                <span><strong>FCF:</strong> 21349.0 MSEK</span> |
+                <span><strong>FCF Yield:</strong> 3.01%</span>
+            </div>
+            <div id="chart-1" class="plotly-chart"></div>
+            <script>
+                (function() {
+                    const c = {};
+                    if (!c.dates || !c.dates.length) return;
+                    const traces = [
+                        {
+                            x: c.dates,
+                            open: c.open,
+                            high: c.high,
+                            low: c.low,
+                            close: c.close,
+                            type: 'candlestick',
+                            name: 'Kurs',
+                            increasing: { line: { color: '#16a34a' } },
+                            decreasing: { line: { color: '#dc2626' } }
+                        },
+                        {
+                            x: c.dates,
+                            y: c.sma50,
+                            type: 'scatter',
+                            mode: 'lines',
+                            name: 'SMA 50',
+                            line: { color: '#0066cc', width: 1.5 }
+                        },
+                        {
+                            x: c.dates,
+                            y: c.sma200,
+                            type: 'scatter',
+                            mode: 'lines',
+                            name: 'SMA 200',
+                            line: { color: '#ea580c', width: 1.5 }
+                        }
+                    ];
+                    const layout = {
+                        margin: { t: 20, r: 20, b: 35, l: 50 },
+                        xaxis: { rangeslider: { visible: false }, gridcolor: '#eef2f6' },
+                        yaxis: { gridcolor: '#eef2f6' },
+                        paper_bgcolor: 'white',
+                        plot_bgcolor: 'white',
+                        legend: { orientation: 'h', y: 1.12 }
+                    };
+                    Plotly.newPlot('chart-1', traces, layout, { responsive: true });
+                })();
+            </script>
+        </div>
+        
 </body>
 </html>
