@@ -206,8 +206,13 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
     )
     ebitda = latest.get("ebitda")
     net_debt_to_ebitda = round(net_debt / float(ebitda), 2) if ebitda and float(ebitda) > 0 else None
+    
+    # 5. Operativt kassaflöde (OCF MSEK)
+        raw_ocf = latest.get("operating_cash_flow")
+        ocf_msek = round(float(raw_ocf) / 1_000_000, 1) if raw_ocf is not None else None
 
-    # 5. Fritt kassaflöde (FCF MSEK) och FCF Yield (%)
+
+    # 6. Fritt kassaflöde (FCF MSEK) och FCF Yield (%)
     fcf = latest.get("free_cash_flow")
     if fcf is None and latest.get("operating_cash_flow") is not None:
         # Fallback: Operativt kassaflöde minus investeringar (capex är oftast negativt i kassaflödesanalysen)
@@ -225,6 +230,7 @@ def map_borsapi_reports(reports_payload: dict, current_price: float | None = Non
         "roe_5y_pct": roe_5y_pct,
         "eps_cagr_pct": eps_cagr_pct,
         "net_debt_to_ebitda": net_debt_to_ebitda,
+        "ocf_msek": ocf_msek,
         "fcf_msek": fcf_msek,
         "fcf_yield_pct": fcf_yield_pct,
     }
@@ -352,6 +358,7 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
             f"<td>{fmt(r.get('roe_5y_pct'), '%')}</td>"
             f"<td>{fmt(r.get('eps_cagr_pct'), '%')}</td>"
             f"<td>{fmt(r.get('net_debt_to_ebitda'), 'x')}</td>"
+            f"<td>{fmt(r.get('ocf_msek'))}</td>"
             f"<td>{fmt(r.get('fcf_msek'))}</td>"
             f"<td>{fmt(r.get('fcf_yield_pct'), '%')}</td>"
             f"<td>{r['source']}</td>"
@@ -389,6 +396,7 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
         <th>ROE 5Y</th>
         <th>EPS CAGR</th>
         <th>Nettoskuld/EBITDA</th>
+        <th>OCF (MSEK)</th>
         <th>FCF (MSEK)</th>
         <th>FCF Yield</th>
         <th>Data</th>
@@ -402,6 +410,7 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
 </html>
 """
     HTML_OUT.write_text(html, encoding="utf-8")
+
 
 
 def main() -> None:
