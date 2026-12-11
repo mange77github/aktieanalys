@@ -35,6 +35,16 @@ MIN_ROE_5Y_PCT = 12.0               # Målområde 12-15%+ (5-årssnitt)
 MIN_EPS_CAGR_PCT = 8.0              # > 8 % per år
 MAX_NET_DEBT_TO_EBITDA = 2.5        # < 2,5
 
+FINANCIAL_TICKERS = {
+    "SEB-A.ST",
+    "SHB-A.ST",
+    "SWED-A.ST",
+    "NDA-SE.ST",
+    "INVE-B.ST",
+    "INDU-C.ST",
+    "EQT.ST",
+}
+
 
 def load_rules_summary() -> dict[str, str]:
     """Läser in regelböckerna om de finns så de kan användas/visas vid behov."""
@@ -369,12 +379,37 @@ def fetch_borsapi_cached(ticker: str, api_key: str | None, budget: dict, calls_t
         print(f"[BörsAPI-fel] {ticker}: {exc}")
         return {"ticker": ticker, "market_cap_msek": None, "roe_5y_pct": None, "eps_cagr_pct": None, "net_debt_to_ebitda": None, "source": "error"}
 
+
 def evaluate_long_term(row: dict) -> tuple[bool, str]:
+    ticker = row.get("ticker", "")
     mcap = row.get("market_cap_msek")
     roe = row.get("roe_5y_pct")
     eps_cagr = row.get("eps_cagr_pct")
     nd_ebitda = row.get("net_debt_to_ebitda")
 
+    # 1. Specialregel för banker & investmentbolag (saknar EBITDA/FCF)
+    if ticker in FINANCIAL_TICKERS:
+        if None in (mcap, roe, eps_cagr):
+            return False, "Saknar fundamentaldata (Finans)"
+        ok = (
+            mcap > MIN_MARKET_CAP_MSEK
+            and roe >= MIN_ROE_5Y_PCT
+            and eps_cagr > MIN_EPS_CAGR_PCT
+        )
+        if ok:
+            return True, "LÅNGSIKTIG KVALITET (Finans)"
+        near_miss = (
+            mcap > MIN_MARKET_CAP_MSEK
+            and roe >= MIN_ROE_5Y_PCT * 0.85
+            and eps_cagr > MIN_EPS_CAGR_PCT * 0.85
+        )
+        return (
+            (False, "BEVAKNING LÅNGSIKT")
+            if near_miss
+            else (False, "Ej långsiktig")
+        )
+
+    # 2. Standardregel för verkstad, tech m.fl. (t.ex. ATCO-A.ST)
     if None in (mcap, roe, eps_cagr, nd_ebitda):
         return False, "Saknar fundamentaldata"
 
@@ -398,13 +433,39 @@ def evaluate_long_term(row: dict) -> tuple[bool, str]:
     return False, "Ej långsiktig"
 
 
+def check_swing_financials(row: dict) -> tuple[bool, str]:
+    """Finansiell minimikontroll för swing (undvik farlig skuld eller negativt kassaflöde)."""
+    ticker = row.get("ticker", "")
+    # Om data saknas helt (t.ex. vid blockerat API) släpper vi igenom med notis
+    if row.get("source") in (None, "none", "budget_limit", "error"):
+        return True, "Ej finansiellt kontrollerad"
+
+    if ticker in FINANCIAL_TICKERS:
+        roe = row.get("roe_5y_pct")
+        if roe is not None and roe < 8.0:
+            return False, f"Låg ROE ({roe}%)"
+        return True, "Finans OK"
+
+    ocf = row.get("ocf_msek")
+    nd_ebitda = row.get("net_debt_to_ebitda")
+    if ocf is not None and ocf <= 0:
+        return False, "Negativt kassaflöde"
+    if nd_ebitda is not None and nd_ebitda > 3.0:
+        return False, f"Hög skuld ({nd_ebitda}x)"
+    return True, "Finansiell koll OK"
+
 def classify_row(row: dict) -> tuple[str, str]:
-    swing_ok = bool(row.get("uptrend")) and (
-        row.get("rsi14") is not None and 40 <= row["rsi14"] <= 70
+    tech_swing_ok = bool(row.get("uptrend")) and (
+        row.get("rsi14") is not None and 38 <= row["rsi14"] <= 65
     )
+    fin_swing_ok, fin_note = check_swing_financials(row)
+    swing_ok = tech_swing_ok and fin_swing_ok
+
     long_ok, long_label = evaluate_long_term(row)
 
-    swing_label = "SWING-KANDIDAT" if swing_ok else "Ej swing"
+    swing_label = (
+        f"SWING-KANDIDAT ({fin_note})" if swing_ok else f"Ej swing ({fin_note})"
+    )
 
     if swing_ok and long_ok:
         return "SWING + LÅNGSIKTIG KVALITET", f"{swing_label} | {long_label}"
@@ -412,7 +473,9 @@ def classify_row(row: dict) -> tuple[str, str]:
         return "SWING (medellång)", f"{swing_label} | {long_label}"
     if long_ok:
         return "LÅNGSIKTIG KVALITET", f"{swing_label} | {long_label}"
-    return long_label if long_label == "BEVAKNING LÅNGSIKT" else "AVVAKTA", f"{swing_label} | {long_label}"
+    return (
+        long_label if long_label == "BEVAKNING LÅNGSIKT" else "AVVAKTA"
+    ), f"{swing_label} | {long_label}"
 
 
 def write_outputs(rows: list[dict], budget: dict) -> None:
