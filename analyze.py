@@ -19,10 +19,10 @@ HTML_OUT = Path("index.html")
 MAX_BORSAPI_CALLS_PER_RUN = 15
 MONTHLY_BORSAPI_LIMIT = 100
 CACHE_TTL_DAYS = 45
-MAX_CANDIDATES_TO_ENRICH = 8
 DRY_RUN_WITHOUT_KEY = True
 FORCE_REFRESH = os.getenv("FORCE_REFRESH", "false").lower() == "true"
-BLOCK_BORSAPI_CALLS = False  # Sätt till False när BörsAPI har svarat
+BLOCK_BORSAPI_CALLS = True  # Hård spärr: 0 anrop till BörsAPI
+MAX_CANDIDATES_TO_ENRICH = 3  # Tar max 3 kandidater vidare när du väl öppnar
 
 
 # --- Swing-villkor (gratis via yfinance) ---
