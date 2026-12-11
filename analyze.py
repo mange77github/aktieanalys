@@ -86,12 +86,36 @@ def compute_rsi(close: pd.Series, period: int = 14) -> float | None:
     return round(float(val), 1) if pd.notna(val) else None
 
 
+def compute_atr(df: pd.DataFrame, period: int = 14) -> float | None:
+    if len(df) < period + 1:
+        return None
+    high_low = df["High"] - df["Low"]
+    high_close = (df["High"] - df["Close"].shift()).abs()
+    low_close = (df["Low"] - df["Close"].shift()).abs()
+    tr = pd.concat([high_low, high_close, low_close], axis=1).max(axis=1)
+    val = tr.rolling(period).mean().iloc[-1]
+    return round(float(val), 2) if pd.notna(val) else None
+
+
 def scan_market_technicals(tickers: list[str]) -> list[dict]:
-    """Steg 1 (0 BörsAPI-anrop): Teknisk skanning & likviditetsfilter via yfinance."""
+    """Steg 1 (0 BörsAPI-anrop): Batch-skanning & hårt swing-urval via yfinance."""
     candidates = []
+    raw_batch = yf.download(
+        tickers,
+        period="1y",
+        interval="1d",
+        group_by="ticker",
+        progress=False,
+        threads=True,
+    )
+
     for ticker in tickers:
         try:
-            hist = yf.Ticker(ticker).history(period="1y", interval="1d")
+            hist = (
+                raw_batch[ticker].dropna(subset=["Close"])
+                if len(tickers) > 1
+                else raw_batch.dropna(subset=["Close"])
+            )
             if hist.empty or len(hist) < 200:
                 continue
 
@@ -104,38 +128,79 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             sma_50 = float(close.rolling(50).mean().iloc[-1])
             sma_200 = float(close.rolling(200).mean().iloc[-1])
             rsi_14 = compute_rsi(close, 14)
+            atr_14 = compute_atr(hist, 14)
+            atr_pct = (
+                round((atr_14 / last_close) * 100, 2) if atr_14 else None
+            )
 
             avg_turnover_sek = float((close * volume).tail(20).mean())
             if avg_turnover_sek < MIN_AVG_TURNOVER_SEK:
                 continue
 
+            # 1. Räkna ut trend & swing-poäng (max 10p)
             uptrend = bool(last_close > sma_200 and sma_50 > sma_200)
-            swing_score = 0
+            dist_sma50_pct = ((last_close - sma_50) / sma_50) * 100
+
+            swing_score = 0.0
             if uptrend:
-                swing_score += 2
-            if rsi_14 is not None and 40 <= rsi_14 <= 70:
-                swing_score += 1
-            if abs(last_close - sma_50) / sma_50 <= 0.05:
-                swing_score += 1
+                swing_score += 4.0
+            elif last_close > sma_200:
+                swing_score += 1.5
 
-            t_obj = yf.Ticker(ticker)
-            yf_mcap = getattr(t_obj.fast_info, "market_cap", None)
-            if not yf_mcap:
-                yf_mcap = t_obj.info.get("marketCap")
-            yf_mcap_msek = round(float(yf_mcap) / 1_000_000, 2) if yf_mcap else None
+            if rsi_14 is not None:
+                if 38 <= rsi_14 <= 55:
+                    swing_score += 3.0
+                elif 55 < rsi_14 <= 65:
+                    swing_score += 1.5
 
-            # Förbered data för Plotly-graf (senaste 180 handelsdagarna för snabb laddning)
+            if -2.0 <= dist_sma50_pct <= 3.0:
+                swing_score += 2.0
+            elif -5.0 <= dist_sma50_pct <= 5.0:
+                swing_score += 1.0
+
+            if atr_pct is not None and 1.2 <= atr_pct <= 3.8:
+                swing_score += 1.0
+
+            # 2. HÅRT SWING-FILTER INNAN CHART_DATA BYGGS (0 krediter)
+            is_swing_candidate = (
+                uptrend
+                and (rsi_14 is not None and 38 <= rsi_14 <= 65)
+                and swing_score >= 6.0
+            )
+            if not is_swing_candidate:
+                continue
+
+            stop_loss = (
+                round(last_close - 1.5 * atr_14, 2) if atr_14 else None
+            )
+            target_price = (
+                round(last_close + 3.0 * atr_14, 2) if atr_14 else None
+            )
+
+            # 3. Förbered data för Plotly-graf (bara för godkända swing-kandidater)
             tail_n = 180
             sma50_series = close.rolling(50).mean()
             sma200_series = close.rolling(200).mean()
             chart_data = {
-                "dates": [d.strftime("%Y-%m-%d") for d in hist.index[-tail_n:]],
-                "open": [round(float(x), 2) for x in hist["Open"].iloc[-tail_n:]],
-                "high": [round(float(x), 2) for x in hist["High"].iloc[-tail_n:]],
+                "dates": [
+                    d.strftime("%Y-%m-%d") for d in hist.index[-tail_n:]
+                ],
+                "open": [
+                    round(float(x), 2) for x in hist["Open"].iloc[-tail_n:]
+                ],
+                "high": [
+                    round(float(x), 2) for x in hist["High"].iloc[-tail_n:]
+                ],
                 "low": [round(float(x), 2) for x in hist["Low"].iloc[-tail_n:]],
                 "close": [round(float(x), 2) for x in close.iloc[-tail_n:]],
-                "sma50": [round(float(x), 2) if pd.notna(x) else None for x in sma50_series.iloc[-tail_n:]],
-                "sma200": [round(float(x), 2) if pd.notna(x) else None for x in sma200_series.iloc[-tail_n:]],
+                "sma50": [
+                    round(float(x), 2) if pd.notna(x) else None
+                    for x in sma50_series.iloc[-tail_n:]
+                ],
+                "sma200": [
+                    round(float(x), 2) if pd.notna(x) else None
+                    for x in sma200_series.iloc[-tail_n:]
+                ],
             }
 
             candidates.append({
@@ -144,13 +209,15 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 "sma50": round(sma_50, 2),
                 "sma200": round(sma_200, 2),
                 "rsi14": rsi_14,
+                "atr_pct": atr_pct,
+                "stop_loss": stop_loss,
+                "target": target_price,
                 "omsattning_20d_msek": round(avg_turnover_sek / 1_000_000, 1),
                 "uptrend": uptrend,
-                "swing_score": swing_score,
-                "yf_market_cap_msek": yf_mcap_msek,
+                "swing_score": round(swing_score, 1),
+                "yf_market_cap_msek": None,
                 "chart": chart_data,
             })
-
 
         except Exception as exc:
             print(f"[yfinance-fel] {ticker}: {exc}")
@@ -160,6 +227,7 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
         reverse=True,
     )
     return candidates
+
 
 
 def is_cache_fresh(cache_path: Path) -> bool:
