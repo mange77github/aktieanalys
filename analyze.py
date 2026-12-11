@@ -19,10 +19,11 @@ HTML_OUT = Path("index.html")
 MAX_BORSAPI_CALLS_PER_RUN = 15
 MONTHLY_BORSAPI_LIMIT = 100
 CACHE_TTL_DAYS = 45
-DRY_RUN_WITHOUT_KEY = True
+DRY_RUN_WITHOUT_KEY = False
 FORCE_REFRESH = os.getenv("FORCE_REFRESH", "false").lower() == "true"
-BLOCK_BORSAPI_CALLS = True  # Hård spärr: 0 anrop till BörsAPI
+BLOCK_BORSAPI_CALLS = False  # Hård spärr: 0 anrop till BörsAPI
 MAX_CANDIDATES_TO_ENRICH = 3  # Tar max 3 kandidater vidare när du väl öppnar
+
 
 
 # --- Swing-villkor (gratis via yfinance) ---
@@ -107,8 +108,21 @@ def compute_atr(df: pd.DataFrame, period: int = 14) -> float | None:
     return round(float(val), 2) if pd.notna(val) else None
 
 
+def get_days_to_earnings_yf(ticker: str) -> int | None:
+    """Hämtar dagar till nästa rapport gratis via yfinance (0 BörsAPI-krediter)."""
+    try:
+        cal = yf.Ticker(ticker).calendar
+        if isinstance(cal, dict) and "Earnings Date" in cal:
+            edates = cal["Earnings Date"]
+            if edates:
+                next_date = pd.to_datetime(edates[0]).date()
+                return (next_date - datetime.now(timezone.utc).date()).days
+    except Exception:
+        pass
+    return None
+
 def scan_market_technicals(tickers: list[str]) -> list[dict]:
-    """Steg 1 (0 BörsAPI-anrop): Batch-skanning & hårt swing-urval via yfinance."""
+    """Steg 1 (0 BörsAPI-anrop): Batch-skanning enligt regler/swing.md."""
     candidates = []
     raw_batch = yf.download(
         tickers,
@@ -126,71 +140,108 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 if len(tickers) > 1
                 else raw_batch.dropna(subset=["Close"])
             )
-            if hist.empty or len(hist) < 200:
+            if hist.empty or len(hist) < 220:
                 continue
 
             close = hist["Close"]
+            open_p = hist["Open"]
             volume = hist["Volume"]
             last_close = float(close.iloc[-1])
+            prev_close = float(close.iloc[-2])
+            last_open = float(open_p.iloc[-1])
+
             if last_close < MIN_PRICE:
                 continue
 
-            sma_50 = float(close.rolling(50).mean().iloc[-1])
-            sma_200 = float(close.rolling(200).mean().iloc[-1])
+            sma_50_series = close.rolling(50).mean()
+            sma_200_series = close.rolling(200).mean()
+            sma_50 = float(sma_50_series.iloc[-1])
+            sma_200 = float(sma_200_series.iloc[-1])
+            sma_200_prev20 = float(sma_200_series.iloc[-20])
+
             rsi_14 = compute_rsi(close, 14)
             atr_14 = compute_atr(hist, 14)
             atr_pct = (
                 round((atr_14 / last_close) * 100, 2) if atr_14 else None
             )
 
+            avg_vol_20 = float(volume.tail(20).mean())
+            last_vol = float(volume.iloc[-1])
+            rel_vol = round(last_vol / avg_vol_20, 2) if avg_vol_20 > 0 else 1.0
+
             avg_turnover_sek = float((close * volume).tail(20).mean())
             if avg_turnover_sek < MIN_AVG_TURNOVER_SEK:
                 continue
 
-            # 1. Räkna ut trend & swing-poäng (max 10p)
-            uptrend = bool(last_close > sma_200 and sma_50 > sma_200)
+            # --- REGEL 1: Etablerad upptrend & stigande trendstruktur ---
+            rising_ma200 = sma_200 > sma_200_prev20
+            uptrend = bool(
+                last_close > sma_200 and sma_50 > sma_200 and rising_ma200
+            )
+
+            # --- REGEL 2: Oberoende köp- och tajmingsignaler (minst 2 krävs) ---
+            signals = []
             dist_sma50_pct = ((last_close - sma_50) / sma_50) * 100
 
+            # Signal A: Rekyl mot SMA50 (-2% till +4%) med grön vändningsdag
+            if (
+                -2.0 <= dist_sma50_pct <= 4.0
+                and last_close > prev_close
+                and last_close >= last_open
+            ):
+                signals.append("Rekylstuds vid SMA50")
+
+            # Signal B: Utbrott över 20-dagars högsta med förhöjd volym (>1.25x)
+            high_20d = float(hist["High"].iloc[-21:-1].max())
+            if last_close > high_20d and rel_vol >= 1.25:
+                signals.append(f"Volymutbrott ({rel_vol}x)")
+
+            # Signal C: Sunt RSI-momentum (40-70 enligt swing.md)
+            if rsi_14 is not None and 40 <= rsi_14 <= 70:
+                signals.append(f"RSI i zon ({rsi_14})")
+
+            # Signal D: Pris över stigande SMA50
+            if last_close > sma_50 and sma_50 > float(sma_50_series.iloc[-5]):
+                signals.append("Stigande SMA50")
+
+            # Poängsättning (0-10)
             swing_score = 0.0
             if uptrend:
                 swing_score += 4.0
-            elif last_close > sma_200:
-                swing_score += 1.5
-
             if rsi_14 is not None:
-                if 38 <= rsi_14 <= 55:
-                    swing_score += 3.0
-                elif 55 < rsi_14 <= 65:
+                if 42 <= rsi_14 <= 58:
+                    swing_score += 3.0  # Bästa ingångszon (ej överköpt)
+                elif 40 <= rsi_14 <= 70:
                     swing_score += 1.5
+            swing_score += min(3.0, len(signals) * 1.0)
 
-            if -2.0 <= dist_sma50_pct <= 3.0:
-                swing_score += 2.0
-            elif -5.0 <= dist_sma50_pct <= 5.0:
-                swing_score += 1.0
-
-            if atr_pct is not None and 1.2 <= atr_pct <= 3.8:
-                swing_score += 1.0
-
-            # 2. HÅRT SWING-FILTER INNAN CHART_DATA BYGGS (0 krediter)
+            # HÅRT SWING-FILTER: Upptrend + RSI 40-70 + minst 2 bekräftelser
             is_swing_candidate = (
                 uptrend
-                and (rsi_14 is not None and 38 <= rsi_14 <= 65)
-                and swing_score >= 6.0
+                and (rsi_14 is not None and 40 <= rsi_14 <= 70)
+                and len(signals) >= 2
             )
             if not is_swing_candidate:
                 continue
 
-            stop_loss = (
-                round(last_close - 1.5 * atr_14, 2) if atr_14 else None
-            )
-            target_price = (
-                round(last_close + 3.0 * atr_14, 2) if atr_14 else None
-            )
+            # --- REGEL 3: Gratis rapportspärr via yfinance (endast för godkända) ---
+            days_to_report = get_days_to_earnings_yf(ticker)
+            report_warning = None
+            if days_to_report is not None and 0 <= days_to_report <= 7:
+                report_warning = (
+                    f"RAPPORTSPÄRR: Rapport om {days_to_report} dagar!"
+                )
+                continue  # Hoppa över köp strax före rapport enligt regel 3
 
-            # 3. Förbered data för Plotly-graf (bara för godkända swing-kandidater)
+            # Teknisk Stop-Loss (strax under SMA50 eller 1.5x ATR, det som ger bäst skydd)
+            atr_sl = (last_close - 1.5 * atr_14) if atr_14 else last_close * 0.95
+            ma50_sl = sma_50 * 0.985
+            stop_loss = round(max(atr_sl, ma50_sl), 2)
+            risk_per_share = max(0.5, last_close - stop_loss)
+            target_price = round(last_close + (2.0 * risk_per_share), 2)
+
+            # Förbered Plotly-graf
             tail_n = 180
-            sma50_series = close.rolling(50).mean()
-            sma200_series = close.rolling(200).mean()
             chart_data = {
                 "dates": [
                     d.strftime("%Y-%m-%d") for d in hist.index[-tail_n:]
@@ -205,11 +256,11 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 "close": [round(float(x), 2) for x in close.iloc[-tail_n:]],
                 "sma50": [
                     round(float(x), 2) if pd.notna(x) else None
-                    for x in sma50_series.iloc[-tail_n:]
+                    for x in sma_50_series.iloc[-tail_n:]
                 ],
                 "sma200": [
                     round(float(x), 2) if pd.notna(x) else None
-                    for x in sma200_series.iloc[-tail_n:]
+                    for x in sma_200_series.iloc[-tail_n:]
                 ],
             }
 
@@ -222,6 +273,8 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 "atr_pct": atr_pct,
                 "stop_loss": stop_loss,
                 "target": target_price,
+                "signals": ", ".join(signals),
+                "days_to_report": days_to_report,
                 "omsattning_20d_msek": round(avg_turnover_sek / 1_000_000, 1),
                 "uptrend": uptrend,
                 "swing_score": round(swing_score, 1),
@@ -237,6 +290,7 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
         reverse=True,
     )
     return candidates
+
 
 
 
