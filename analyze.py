@@ -802,9 +802,23 @@ def main() -> None:
             calls_this_run=calls_this_run,
             current_price=item["kurs"],
         )
+
         row = {**item, **fund}
         if row.get("market_cap_msek") is None:
-            row["market_cap_msek"] = item.get("yf_market_cap_msek")
+            yf_mcap = getattr(
+                yf.Ticker(item["ticker"]).fast_info, "market_cap", None
+            )
+            if yf_mcap:
+                row["market_cap_msek"] = round(float(yf_mcap) / 1_000_000, 2)
+        if (
+            row.get("fcf_yield_pct") is None
+            and row.get("fcf_msek") is not None
+            and row.get("market_cap_msek")
+        ):
+            row["fcf_yield_pct"] = round(
+                (row["fcf_msek"] / row["market_cap_msek"]) * 100, 2
+            )
+
         if row.get("fcf_yield_pct") is None and row.get("fcf_msek") is not None and row.get("market_cap_msek"):
             row["fcf_yield_pct"] = round((row["fcf_msek"] / row["market_cap_msek"]) * 100, 2)
         row["kategori"], row["detalj"] = classify_row(row)
