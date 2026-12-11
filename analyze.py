@@ -108,18 +108,72 @@ def compute_atr(df: pd.DataFrame, period: int = 14) -> float | None:
     return round(float(val), 2) if pd.notna(val) else None
 
 
-def get_days_to_earnings_yf(ticker: str) -> int | None:
-    """Hämtar dagar till nästa rapport gratis via yfinance (0 BörsAPI-krediter)."""
-    try:
-        cal = yf.Ticker(ticker).calendar
-        if isinstance(cal, dict) and "Earnings Date" in cal:
-            edates = cal["Earnings Date"]
-            if edates:
-                next_date = pd.to_datetime(edates[0]).date()
-                return (next_date - datetime.now(timezone.utc).date()).days
-    except Exception:
-        pass
-    return None
+REPORT_EVENT_TYPES = {"INTERIM", "ANNUAL", "YEAR_END", "REPORT", "Q1", "Q2", "Q3", "Q4"}
+
+def get_earnings_status(ticker: str) -> tuple[int | None, str | None, str]:
+    """
+    Hämtar nästa rapportdatum via BörsAPI (/calendar, 0 krediter)
+    med yfinance som fallback om framtida datum saknas i BörsAPI.
+    """
+    clean_ticker = ticker.replace(".ST", "")
+    api_key = os.getenv("BORSAPI_KEY", "").strip()
+    base_url = os.getenv("BORSAPI_BASE_URL", "https://borsapi.se").rstrip("/")
+    today = datetime.now(timezone.utc).date()
+    next_date = None
+    source_used = None
+
+    # 1. BörsAPI quota-free calendar-endpoint
+    if api_key:
+        try:
+            resp = requests.get(
+                f"{base_url}/{clean_ticker}/calendar",
+                headers={"Authorization": f"Bearer {api_key}"},
+                timeout=10,
+            )
+            if resp.status_code == 200:
+                payload = resp.json()
+                items = payload.get("data", []) if isinstance(payload, dict) else []
+                future_dates = []
+                for ev in items:
+                    ev_type = str(ev.get("event_type", "")).upper()
+                    status = str((ev.get("extra_data") or {}).get("status", "")).lower()
+                    raw_d = ev.get("event_date")
+
+                    if raw_d and ev_type in REPORT_EVENT_TYPES and status != "completed":
+                        d = pd.to_datetime(str(raw_d)[:10]).date()
+                        if d >= today:
+                            future_dates.append(d)
+                if future_dates:
+                    next_date = min(future_dates)
+                    source_used = "BörsAPI"
+        except Exception:
+            pass
+
+    # 2. Reserv: yfinance (om BörsAPI ännu inte publicerat Q4/bokslutsdatum för 2027)
+    if next_date is None:
+        try:
+            cal = yf.Ticker(ticker).calendar
+            if isinstance(cal, dict) and "Earnings Date" in cal:
+                edates = cal["Earnings Date"]
+                if edates:
+                    d = pd.to_datetime(edates[0]).date()
+                    if d >= today:
+                        next_date = d
+                        source_used = "yfinance"
+        except Exception:
+            pass
+
+    if next_date is None:
+        return None, None, "OK (inget datum)"
+
+    days_left = (next_date - today).days
+    date_str = next_date.strftime("%Y-%m-%d")
+
+    if 0 <= days_left <= EARNINGS_BLOCK_DAYS:
+        return days_left, date_str, f"SPÄRRAD (Rapport om {days_left}d, {source_used})"
+    if EARNINGS_BLOCK_DAYS < days_left <= EARNINGS_WARN_DAYS:
+        return days_left, date_str, f"VARNING (Rapport om {days_left}d, {source_used})"
+    return days_left, date_str, f"OK ({date_str}, {source_used})"
 
 def scan_market_technicals(tickers: list[str]) -> list[dict]:
     """Steg 1 (0 BörsAPI-anrop): Batch-skanning enligt regler/swing.md."""
@@ -225,7 +279,8 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 continue
 
             # --- REGEL 3: Gratis rapportspärr via yfinance (endast för godkända) ---
-            days_to_report = get_days_to_earnings_yf(ticker)
+            days_to_report, next_report_date, report_status = get_earnings_status(ticker)
+
             report_warning = None
             if days_to_report is not None and 0 <= days_to_report <= 7:
                 report_warning = (
