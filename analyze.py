@@ -640,12 +640,19 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
         <div class="card" id="card-{idx}">
             <div class="card-header">
                 <div>
-                    <h2>{r['ticker']} — {r['kurs']} SEK</h2>
+                    <h2>{r['ticker']} — {r['kurs']} SEK (Poäng: {fmt(r.get('swing_score'))}/10)</h2>
                     <span class="sub-detail">{r['detalj']} | Källa: {r['source']}</span>
                 </div>
                 <span class="badge {b_cls}">{r['kategori']}</span>
             </div>
             <div class="metrics">
+                <div style="background: #eef6ff; padding: 8px 12px; border-radius: 6px; margin-bottom: 8px; border-left: 4px solid #0066cc;">
+                    <strong>Swing-plan:</strong> Stop-Loss <strong>{fmt(r.get('stop_loss'), ' SEK')}</strong> |
+                    Target <strong>{fmt(r.get('target'), ' SEK')}</strong> |
+                    ATR(14): {fmt(r.get('atr_pct'), '%')} |
+                    Nästa rapport: <strong>{fmt(r.get('report_status'))}</strong><br>
+                    <strong>Signaler:</strong> {fmt(r.get('signals'))}
+                </div>
                 <span><strong>RSI(14):</strong> {r['rsi14']}</span> |
                 <span><strong>SMA50:</strong> {r['sma50']}</span> |
                 <span><strong>SMA200:</strong> {r['sma200']}</span> |
