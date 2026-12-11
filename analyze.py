@@ -29,6 +29,10 @@ MAX_CANDIDATES_TO_ENRICH = 3  # Tar max 3 kandidater vidare när du väl öppnar
 # --- Swing-villkor (gratis via yfinance) ---
 MIN_AVG_TURNOVER_SEK = 10_000_000  # Minst 10 MSEK genomsnittlig daglig omsättning
 MIN_PRICE = 10.0
+# --- Rapportspärr (enligt regler/swing.md, 0 API-krediter) ---
+EARNINGS_BLOCK_DAYS = 7  # Blockera nya swing-köp om rapport <= 7 dagar bort
+EARNINGS_WARN_DAYS = 14  # Flagga i tabell/kort om rapport <= 14 dagar bort
+
 
 # --- Långsiktiga kvalitetsvillkor (från regler/langtid.md) ---
 MIN_MARKET_CAP_MSEK = 1000.0        # > 1 000 MSEK (1 miljard SEK)
@@ -184,7 +188,7 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
         interval="1d",
         group_by="ticker",
         progress=False,
-        threads=True,
+        threads=False,
     )
 
     for ticker in tickers:
