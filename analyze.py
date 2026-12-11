@@ -21,7 +21,7 @@ MONTHLY_BORSAPI_LIMIT = 100
 CACHE_TTL_DAYS = 45
 DRY_RUN_WITHOUT_KEY = False
 FORCE_REFRESH = os.getenv("FORCE_REFRESH", "false").lower() == "true"
-BLOCK_BORSAPI_CALLS = False  # Hård spärr: 0 anrop till BörsAPI
+BLOCK_BORSAPI_CALLS = True  # Hård spärr: 0 anrop till BörsAPI
 MAX_CANDIDATES_TO_ENRICH = 3  # Tar max 3 kandidater vidare när du väl öppnar
 
 
