@@ -1,0 +1,12 @@
+{
+  "ticker": "ERIC-B.ST",
+  "cached_at": "2026-12-11T19:24:42.034546+00:00",
+  "market_cap_msek": 351798.15,
+  "roe_5y_pct": 7.09,
+  "eps_cagr_pct": 5.73,
+  "net_debt_to_ebitda": null,
+  "ocf_msek": 32954.0,
+  "fcf_msek": 21517.0,
+  "fcf_yield_pct": 6.12,
+  "source": "borsapi"
+}

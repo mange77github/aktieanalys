@@ -1,0 +1,12 @@
+{
+  "ticker": "ESSITY-B.ST",
+  "cached_at": "2026-12-11T19:24:38.382965+00:00",
+  "market_cap_msek": null,
+  "roe_5y_pct": 12.61,
+  "eps_cagr_pct": 6.71,
+  "net_debt_to_ebitda": 1.28,
+  "ocf_msek": 22642.0,
+  "fcf_msek": 19421.0,
+  "fcf_yield_pct": null,
+  "source": "borsapi"
+}
