@@ -1,4 +1,1 @@
-ticker,kurs,sma50,sma200,rsi14,atr_pct,stop_loss,target,signals,days_to_report,omsattning_20d_msek,uptrend,swing_score,yf_market_cap_msek,cached_at,market_cap_msek,roe_5y_pct,eps_cagr_pct,net_debt_to_ebitda,ocf_msek,fcf_msek,fcf_yield_pct,source,kategori,detalj
-ESSITY-B.ST,291.4,282.43,267.38,58.0,1.33,285.56,303.08,"Rekylstuds vid SMA50, RSI i zon (58.0), Stigande SMA50",41,381.5,True,10.0,,2026-12-11T19:24:38.382965+00:00,,12.61,6.71,1.28,22642.0,19421.0,,borsapi,SWING (medellång),SWING-KANDIDAT (Finansiell koll OK) | Saknar fundamentaldata
-SHB-A.ST,158.8,157.42,142.93,45.5,1.4,155.46,165.48,"RSI i zon (45.5), Stigande SMA50",54,661.3,True,9.0,,2026-12-11T19:24:40.019482+00:00,,12.22,4.97,-12.46,-46294.0,-46171.0,,borsapi,SWING (medellång),SWING-KANDIDAT (Finans OK) | Saknar fundamentaldata (Finans)
-ERIC-B.ST,105.55,104.04,103.57,53.2,1.71,102.85,110.95,"RSI i zon (53.2), Stigande SMA50",42,646.6,True,9.0,,2026-12-11T19:24:42.034546+00:00,351798.15,7.09,5.73,,32954.0,21517.0,6.12,borsapi,SWING (medellång),SWING-KANDIDAT (Finansiell koll OK) | Saknar fundamentaldata
+
