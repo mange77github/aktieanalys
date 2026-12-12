@@ -6,6 +6,12 @@ import pandas as pd
 import requests
 import yfinance as yf
 
+try:
+    from google import genai
+except ImportError:
+    genai = None
+
+
 # --- Filer & mappar ---
 CANDIDATE_TICKERS_FILE = Path("tickers.txt")
 SWING_RULES_FILE = Path("regler/swing.md")
@@ -64,6 +70,47 @@ def load_rules_summary() -> dict[str, str]:
         else ""
     )
     return {"swing": swing_text, "langtid": long_text}
+
+
+def generate_ai_comment(
+    row: dict, rules: dict[str, str], client
+) -> str:
+    """Kör Gemini-analys på svenska utifrån dina regelböcker och samlad data."""
+    if client is None:
+        return "AI-analys ej aktiv (saknar GEMINI_API_KEY eller google-genai)."
+
+    prompt = f"""
+Agera erfaren svensk aktieanalytiker för swingtrading (2 veckor till 3 månader).
+Följ strikt användarens egna regelböcker nedan när du gör din bedömning:
+
+--- ANVÄNDARENS SWING-REGLER ---
+{rules.get('swing', 'Inga swing-regler angivna.')}
+
+--- ANVÄNDARENS LÅNGSIKTIGA REGLER ---
+{rules.get('langtid', 'Inga långsiktsregler angivna.')}
+
+Analysera {row['ticker']} kortfattat, konkret och sakligt på svenska (max 4 meningar) utifrån följande fakta:
+- Senaste kurs: {row['kurs']} SEK (RSI 14: {row['rsi14']}, ATR 14: {row.get('atr_pct', '–')}%)
+- Trend: SMA50 = {row['sma50']} SEK | SMA200 = {row['sma200']} SEK (Uptrend: {row['uptrend']})
+- Tekniska signaler: {row.get('signals', '–')} (Swing-poäng: {row.get('swing_score', '–')}/10)
+- Riskhantering: Stop-Loss = {row.get('stop_loss', '–')} SEK | Target = {row.get('target', '–')} SEK
+- Rapportstatus: {row.get('report_status', 'Okänd')}
+- Fundamenta (BörsAPI): Börsvärde = {row.get('market_cap_msek', '–')} MSEK | ROE 5Y = {row.get('roe_5y_pct', '–')}% | EPS CAGR = {row.get('eps_cagr_pct', '–')}% | Nettoskuld/EBITDA = {row.get('net_debt_to_ebitda', '–')}x | OCF = {row.get('ocf_msek', '–')} MSEK | FCF Yield = {row.get('fcf_yield_pct', '–')}%
+- Regelklassificering i skriptet: {row.get('kategori')} ({row.get('detalj')})
+
+Lyft fram både styrkan i caset och den största risken (t.ex. sektorspecifika nyckeltal för banker eller närhet till överköpt RSI).
+Avsluta med en tydlig bedömning i fetstil: **Köp-case**, **Bevaka** eller **Avvakta**.
+"""
+
+    try:
+        response = client.models.generate_content(
+            model="gemini-3.5-flash-lite",
+            contents=prompt,
+        )
+        return response.text.strip()
+    except Exception as e:
+        return f"Kunde inte hämta AI-analys: {e}"
+
 
 
 def load_candidate_tickers(path: Path) -> list[str]:
@@ -636,6 +683,13 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
         chart_id = f"chart-{idx}"
         chart_json = json.dumps(r.get("chart") or {})
 
+        ai_html = (
+            (r.get("ai_comment") or "")
+            .replace("**Köp-case**", "<strong>Köp-case</strong>")
+            .replace("**Bevaka**", "<strong>Bevaka</strong>")
+            .replace("**Avvakta**", "<strong>Avvakta</strong>")
+        )
+
         cards_html += f"""
         <div class="card" id="card-{idx}">
             <div class="card-header">
@@ -652,6 +706,9 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
                     ATR(14): {fmt(r.get('atr_pct'), '%')} |
                     Nästa rapport: <strong>{fmt(r.get('report_status'))}</strong><br>
                     <strong>Signaler:</strong> {fmt(r.get('signals'))}
+                    <div style="margin-top: 6px; padding-top: 6px; border-top: 1px solid #cfe2ff; color: #1e3a8a;">
+                        <strong>AI-bedömning:</strong> {ai_html}
+                    </div>
                 </div>
                 <span><strong>RSI(14):</strong> {r['rsi14']}</span> |
                 <span><strong>SMA50:</strong> {r['sma50']}</span> |
@@ -800,6 +857,10 @@ def main() -> None:
     budget = load_budget()
     calls_this_run = [0]
 
+    gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+    ai_client = genai.Client(api_key=gemini_key) if (genai and gemini_key) else None
+
+
     combined = []
     for item in top_for_api:
         fund = fetch_borsapi_cached(
@@ -829,7 +890,9 @@ def main() -> None:
         if row.get("fcf_yield_pct") is None and row.get("fcf_msek") is not None and row.get("market_cap_msek"):
             row["fcf_yield_pct"] = round((row["fcf_msek"] / row["market_cap_msek"]) * 100, 2)
         row["kategori"], row["detalj"] = classify_row(row)
+        row["ai_comment"] = generate_ai_comment(row, rules, ai_client)
         combined.append(row)
+
 
 
     write_outputs(combined, budget)
