@@ -245,11 +245,11 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
     )
     for ticker in tickers:
         try:
-            hist = (
-                raw_batch[ticker].dropna(subset=["Close"])
-                if len(tickers) > 1
-                else raw_batch.dropna(subset=["Close"])
-            )
+            if isinstance(raw_batch.columns, pd.MultiIndex):
+                hist = raw_batch[ticker].dropna(subset=["Close"])
+            else:
+                hist = raw_batch.dropna(subset=["Close"])
+
             
             # Klipp datan vid testdatumet om as_of_date är angivet
             if as_of_date:
@@ -362,8 +362,13 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
             if not is_swing_candidate:
                 continue
 
-            # --- REGEL 3: Gratis rapportspärr via yfinance (endast för godkända) ---
-            days_to_report, next_report_date, report_status = get_earnings_status(ticker)
+            # --- REGEL 3: Gratis rapportspärr via yfinance (endast vid live-körning) ---
+            if as_of_date:
+                days_to_report = None
+                next_report_date = None
+                report_status = "Backtest (ej kontrollerad)"
+            else:
+                days_to_report, next_report_date, report_status = get_earnings_status(ticker)
 
             report_warning = None
             if days_to_report is not None and 0 <= days_to_report <= 7:
@@ -371,6 +376,7 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
                     f"RAPPORTSPÄRR: Rapport om {days_to_report} dagar!"
                 )
                 continue  # Hoppa över köp strax före rapport enligt regel 3
+
 
             # Teknisk Stop-Loss (strax under SMA50 eller 1.5x ATR, det som ger bäst skydd)
             atr_sl = (last_close - 1.5 * atr_14) if atr_14 else last_close * 0.95
