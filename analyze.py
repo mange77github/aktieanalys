@@ -947,4 +947,38 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    parser = argparse.ArgumentParser(description="Aktieanalys och screening")
+    parser.add_argument(
+        "--date",
+        type=str,
+        default=None,
+        help="Kör historiskt test (YYYY-MM-DD) utan BörsAPI/Gemini",
+    )
+    parser.add_argument(
+        "--ticker",
+        type=str,
+        default=None,
+        help="Testa en enskild ticker (t.ex. NOTE.ST)",
+    )
+    args = parser.parse_args()
+
+    if args.date:
+        # BACKTEST-LÄGE (0 BörsAPI- och 0 Gemini-anrop)
+        test_tickers = (
+            [args.ticker]
+            if args.ticker
+            else load_candidate_tickers(CANDIDATE_TICKERS_FILE)
+        )
+        print(
+            f"--- BACKTEST-LÄGE ({args.date}) | Testar {len(test_tickers)} bolag (0 API-krediter) ---"
+        )
+        results = scan_market_technicals(test_tickers, as_of_date=args.date)
+
+        if not results:
+            print("Inga bolag gick igenom filtret detta datum.")
+        for r in results:
+            print(r)
+    else:
+        # NORMALT WORKFLOW-LÄGE (precis som förut)
+        main()
+
