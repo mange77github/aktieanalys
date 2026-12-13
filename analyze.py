@@ -280,6 +280,11 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
             
             # --- ATR% kontroll (så aktien har tillräcklig rörelse för swing) ---
             atr_pct = (atr_14 / last_close) * 100 if atr_14 else 0.0
+            if as_of_date:
+                print(
+                    f"[DEBUG {ticker} {as_of_date}] ATR14: {atr_14} | "
+                    f"ATR procent: {atr_pct}"
+                )
             if not (1.8 <= atr_pct <= 6.5):
                 continue
 
@@ -288,6 +293,13 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
             rel_vol = round(last_vol / avg_vol_20, 2) if avg_vol_20 > 0 else 1.0
 
             avg_turnover_sek = float((close * volume).tail(20).mean())
+                        # --- DEBUG-UTSKRIFT VID BACKTEST ---
+            if as_of_date:
+                print(
+                    f"[DEBUG {ticker} {as_of_date}] Turnover: {avg_turnover_sek:,.0f} SEK | "
+                    f"Min krav: {MIN_AVG_TURNOVER_SEK:,.0f} SEK"
+                )
+
             if avg_turnover_sek < MIN_AVG_TURNOVER_SEK:
                 continue
 
@@ -358,6 +370,14 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
                 and has_timing_trigger
                 and len(signals) >= 2
             )
+            # --- DEBUG-UTSKRIFT VID BACKTEST ---
+            if as_of_date:
+                print(
+                    f"[DEBUG {ticker} {as_of_date}] Kurs: {last_close:.2f} | "
+                    f"SMA50: {sma_50:.2f} | SMA200: {sma_200:.2f} | "
+                    f"Uptrend: {uptrend} | RSI: {rsi_14} | ATR%: {atr_pct:.2f}% | "
+                    f"Signaler: {signals}"
+                )
 
             if not is_swing_candidate:
                 continue
