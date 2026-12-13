@@ -1,6 +1,8 @@
+import argparse
+import os
+import time
 from datetime import datetime, timedelta, timezone
 import json
-import os
 from pathlib import Path
 import pandas as pd
 import requests
@@ -226,18 +228,21 @@ def get_earnings_status(ticker: str) -> tuple[int | None, str | None, str]:
         return days_left, date_str, f"VARNING (Rapport om {days_left}d, {source_used})"
     return days_left, date_str, f"OK ({date_str}, {source_used})"
 
-def scan_market_technicals(tickers: list[str]) -> list[dict]:
+def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
     """Steg 1 (0 BörsAPI-anrop): Batch-skanning enligt regler/swing.md."""
     candidates = []
+    
+    # Använd 2 års historik vid backtest så att SMA200 alltid har nog med dagar före as_of_date
+    dl_period = "2y" if as_of_date else "1y"
+    
     raw_batch = yf.download(
         tickers,
-        period="1y",
+        period=dl_period,
         interval="1d",
         group_by="ticker",
         progress=False,
         threads=False,
     )
-
     for ticker in tickers:
         try:
             hist = (
@@ -245,6 +250,11 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
                 if len(tickers) > 1
                 else raw_batch.dropna(subset=["Close"])
             )
+            
+            # Klipp datan vid testdatumet om as_of_date är angivet
+            if as_of_date:
+                hist = hist.loc[:as_of_date]
+
             if hist.empty or len(hist) < 220:
                 continue
 
@@ -258,6 +268,7 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             if last_close < MIN_PRICE:
                 continue
 
+
             sma_50_series = close.rolling(50).mean()
             sma_200_series = close.rolling(200).mean()
             sma_50 = float(sma_50_series.iloc[-1])
@@ -266,9 +277,11 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
 
             rsi_14 = compute_rsi(close, 14)
             atr_14 = compute_atr(hist, 14)
-            atr_pct = (
-                round((atr_14 / last_close) * 100, 2) if atr_14 else None
-            )
+            
+            # --- ATR% kontroll (så aktien har tillräcklig rörelse för swing) ---
+            atr_pct = (atr_14 / last_close) * 100 if atr_14 else 0.0
+            if not (1.8 <= atr_pct <= 6.5):
+                continue
 
             avg_vol_20 = float(volume.tail(20).mean())
             last_vol = float(volume.iloc[-1])
@@ -287,6 +300,7 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             # --- REGEL 2: Oberoende köp- och tajmingsignaler (minst 2 krävs) ---
             signals = []
             dist_sma50_pct = ((last_close - sma_50) / sma_50) * 100
+            prev_high = float(hist["High"].iloc[-2])
 
             # Signal A: Rekyl mot SMA50 (-2% till +4%) med grön vändningsdag
             if (
@@ -308,6 +322,18 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             # Signal D: Pris över stigande SMA50
             if last_close > sma_50 and sma_50 > float(sma_50_series.iloc[-5]):
                 signals.append("Stigande SMA50")
+            
+            # --- Signal E: Studs från horisontellt 60-dagarsstöd ---
+            support_60d = float(hist["Low"].iloc[-61:-5].min())  # Tidigare botten (exkl. senaste veckan)
+            dist_support_pct = ((last_close - support_60d) / support_60d) * 100
+            
+            if (
+                -1.0 <= dist_support_pct <= 3.5        # Nära tidigare botten (-1% till +3.5%)
+                and last_close > prev_close            # Stiger idag
+                and last_close > float(hist["High"].iloc[-2])  # Stänger över gårdagens högsta (stark vändning)
+            ):
+                signals.append(f"Stödstuds ({round(support_60d, 1)} kr)")
+
 
             # Poängsättning (0-10)
             swing_score = 0.0
@@ -321,11 +347,18 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             swing_score += min(3.0, len(signals) * 1.0)
 
             # HÅRT SWING-FILTER: Upptrend + RSI 40-70 + minst 2 bekräftelser
+            # Ändra ditt hårda filter till att kräva en faktisk tajmingsignal (A eller B):
+            has_timing_trigger = any(
+                s.startswith(("Rekylstuds", "Volymutbrott")) for s in signals
+            )
+            
             is_swing_candidate = (
                 uptrend
                 and (rsi_14 is not None and 40 <= rsi_14 <= 70)
+                and has_timing_trigger
                 and len(signals) >= 2
             )
+
             if not is_swing_candidate:
                 continue
 
@@ -342,7 +375,9 @@ def scan_market_technicals(tickers: list[str]) -> list[dict]:
             # Teknisk Stop-Loss (strax under SMA50 eller 1.5x ATR, det som ger bäst skydd)
             atr_sl = (last_close - 1.5 * atr_14) if atr_14 else last_close * 0.95
             ma50_sl = sma_50 * 0.985
-            stop_loss = round(max(atr_sl, ma50_sl), 2)
+            sup_sl = support_60d * 0.985  # Strax under 60-dagarsstödet
+            stop_loss = round(max(atr_sl, ma50_sl, sup_sl), 2)
+            stop_loss = round(min(last_close * 0.98, max(atr_sl, ma50_sl, sup_sl)), 2)
             risk_per_share = max(0.5, last_close - stop_loss)
             target_price = round(last_close + (2.0 * risk_per_share), 2)
 
@@ -890,7 +925,16 @@ def main() -> None:
         if row.get("fcf_yield_pct") is None and row.get("fcf_msek") is not None and row.get("market_cap_msek"):
             row["fcf_yield_pct"] = round((row["fcf_msek"] / row["market_cap_msek"]) * 100, 2)
         row["kategori"], row["detalj"] = classify_row(row)
-        row["ai_comment"] = generate_ai_comment(row, rules, ai_client)
+        try:
+            row["ai_comment"] = generate_ai_comment(row, rules, ai_client)
+        except Exception as e:
+            print(f"Kunde inte hämta kommentar för {item['ticker']}: {e}")
+            row["ai_comment"] = "AI-kommentar otillgänglig just nu."
+            
+        combined.append(row)
+
+        if ai_client:
+            time.sleep(3)        
         combined.append(row)
 
 
