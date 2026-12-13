@@ -11,9 +11,20 @@ on:
         options:
           - "false"
           - "true"
+      test_date:
+        description: "Backtest-datum (YYYY-MM-DD) - lämna tomt för vanlig körning"
+        required: false
+        default: ""
+        type: string
+      test_ticker:
+        description: "Enskild ticker (t.ex. NOTE.ST) - lämna tomt för alla"
+        required: false
+        default: ""
+        type: string
 
 permissions:
   contents: write
+
 
 jobs:
   run-analysis:
@@ -42,7 +53,14 @@ jobs:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           FORCE_REFRESH: ${{ inputs.force_refresh }}
         run: |
-          python analyze.py
+          ARGS=""
+          if [ -n "${{ inputs.test_date }}" ]; then
+            ARGS="$ARGS --date ${{ inputs.test_date }}"
+          fi
+          if [ -n "${{ inputs.test_ticker }}" ]; then
+            ARGS="$ARGS --ticker ${{ inputs.test_ticker }}"
+          fi
+          python analyze.py $ARGS
 
       - name: Spara cache, budget, CSV och HTML till branchen
         run: |
