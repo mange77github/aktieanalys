@@ -3,6 +3,34 @@ name: Börsscreening & Analys
 on:
   workflow_dispatch:
     inputs:
+      mode:
+        description: "Körläge (portfolio = simulerad portfölj, standard = vanlig/datumtest)"
+        required: true
+        default: "portfolio"
+        type: choice
+        options:
+          - "portfolio"
+          - "standard"
+      start_date:
+        description: "Startdatum för portfolio (YYYY-MM-DD)"
+        required: false
+        default: "2026-01-01"
+        type: string
+      end_date:
+        description: "Slutdatum för portfolio (YYYY-MM-DD)"
+        required: false
+        default: "2026-12-17"
+        type: string
+      test_date:
+        description: "Backtest-datum för standardläge (YYYY-MM-DD) - lämna tomt för skarp körning"
+        required: false
+        default: ""
+        type: string
+      test_ticker:
+        description: "Enskild ticker (t.ex. ENVIP.OL) - lämna tomt för alla"
+        required: false
+        default: ""
+        type: string
       force_refresh:
         description: "Tvinga ny hämtning mot BörsAPI (ignorerar cache)"
         required: false
@@ -11,20 +39,9 @@ on:
         options:
           - "false"
           - "true"
-      test_date:
-        description: "Backtest-datum (YYYY-MM-DD) - lämna tomt för vanlig körning"
-        required: false
-        default: ""
-        type: string
-      test_ticker:
-        description: "Enskild ticker (t.ex. NOTE.ST) - lämna tomt för alla"
-        required: false
-        default: ""
-        type: string
 
 permissions:
   contents: write
-
 
 jobs:
   run-analysis:
@@ -54,11 +71,15 @@ jobs:
           FORCE_REFRESH: ${{ inputs.force_refresh }}
         run: |
           ARGS=""
-          if [ -n "${{ inputs.test_date }}" ]; then
-            ARGS="$ARGS --date ${{ inputs.test_date }}"
-          fi
-          if [ -n "${{ inputs.test_ticker }}" ]; then
-            ARGS="$ARGS --ticker ${{ inputs.test_ticker }}"
+          if [ "${{ inputs.mode }}" = "portfolio" ]; then
+            ARGS="--portfolio --start ${{ inputs.start_date }} --end ${{ inputs.end_date }}"
+          else
+            if [ -n "${{ inputs.test_date }}" ]; then
+              ARGS="$ARGS --date ${{ inputs.test_date }} --simulate"
+            fi
+            if [ -n "${{ inputs.test_ticker }}" ]; then
+              ARGS="$ARGS --ticker ${{ inputs.test_ticker }}"
+            fi
           fi
           python analyze.py $ARGS
 
