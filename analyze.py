@@ -35,7 +35,7 @@ MAX_CANDIDATES_TO_ENRICH = 3  # Tar max 3 kandidater vidare när du väl öppnar
 
 
 # --- Swing-villkor (gratis via yfinance) ---
-MIN_AVG_TURNOVER_SEK = 10_000_000  # Minst 10 MSEK genomsnittlig daglig omsättning
+MIN_AVG_TURNOVER_SEK = 4_000_000  # Minst 10 MSEK genomsnittlig daglig omsättning
 MIN_PRICE = 10.0
 # --- Rapportspärr (enligt regler/swing.md, 0 API-krediter) ---
 EARNINGS_BLOCK_DAYS = 7  # Blockera nya swing-köp om rapport <= 7 dagar bort
@@ -228,21 +228,27 @@ def get_earnings_status(ticker: str) -> tuple[int | None, str | None, str]:
         return days_left, date_str, f"VARNING (Rapport om {days_left}d, {source_used})"
     return days_left, date_str, f"OK ({date_str}, {source_used})"
 
-def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
+def scan_market_technicals(
+    tickers: list[str], 
+    as_of_date: str | None = None, 
+    preloaded_data: pd.DataFrame | None = None,
+    quiet: bool = False
+):
     """Steg 1 (0 BörsAPI-anrop): Batch-skanning enligt regler/swing.md."""
     candidates = []
     
-    # Använd 2 års historik vid backtest så att SMA200 alltid har nog med dagar före as_of_date
-    dl_period = "2y" if as_of_date else "1y"
-    
-    raw_batch = yf.download(
-        tickers,
-        period=dl_period,
-        interval="1d",
-        group_by="ticker",
-        progress=False,
-        threads=False,
-    )
+    if preloaded_data is not None:
+        raw_batch = preloaded_data
+    else:
+        dl_period = "2y" if as_of_date else "1y"
+        raw_batch = yf.download(
+            tickers,
+            period=dl_period,
+            interval="1d",
+            group_by="ticker",
+            progress=False,
+            threads=False,
+        )
     for ticker in tickers:
         try:
             if isinstance(raw_batch.columns, pd.MultiIndex):
@@ -280,7 +286,7 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
             
             # --- ATR% kontroll (så aktien har tillräcklig rörelse för swing) ---
             atr_pct = (atr_14 / last_close) * 100 if atr_14 else 0.0
-            if as_of_date:
+            if as_of_date and not quiet:
                 print(
                     f"[DEBUG {ticker} {as_of_date}] ATR14: {atr_14} | "
                     f"ATR procent: {atr_pct}"
@@ -294,7 +300,7 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
 
             avg_turnover_sek = float((close * volume).tail(20).mean())
                         # --- DEBUG-UTSKRIFT VID BACKTEST ---
-            if as_of_date:
+            if as_of_date and not quiet:
                 print(
                     f"[DEBUG {ticker} {as_of_date}] Turnover: {avg_turnover_sek:,.0f} SEK | "
                     f"Min krav: {MIN_AVG_TURNOVER_SEK:,.0f} SEK"
@@ -314,9 +320,9 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
             dist_sma50_pct = ((last_close - sma_50) / sma_50) * 100
             prev_high = float(hist["High"].iloc[-2])
 
-            # Signal A: Rekyl mot SMA50 (-2% till +4%) med grön vändningsdag
+            # Signal A: Rekyl mot SMA50 (-3.5% till +4%) med grön vändningsdag
             if (
-                -2.0 <= dist_sma50_pct <= 4.0
+                -3.5 <= dist_sma50_pct <= 4.0
                 and last_close > prev_close
                 and last_close >= last_open
             ):
@@ -335,49 +341,95 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
             if last_close > sma_50 and sma_50 > float(sma_50_series.iloc[-5]):
                 signals.append("Stigande SMA50")
             
-            # --- Signal E: Studs från horisontellt 60-dagarsstöd ---
-            support_60d = float(hist["Low"].iloc[-61:-5].min())  # Tidigare botten (exkl. senaste veckan)
-            dist_support_pct = ((last_close - support_60d) / support_60d) * 100
-            
+           # Signal E: Studs från horisontellt 120-dagarsstöd (ca 6 månader)
+            support_120d = float(hist["Low"].iloc[-121:-5].min())
+            dist_support_pct = ((last_close - support_120d) / support_120d) * 100
             if (
-                -1.0 <= dist_support_pct <= 3.5        # Nära tidigare botten (-1% till +3.5%)
-                and last_close > prev_close            # Stiger idag
-                and last_close > float(hist["High"].iloc[-2])  # Stänger över gårdagens högsta (stark vändning)
+                -1.5 <= dist_support_pct <= 4.0
+                and last_close > prev_close
+                and last_close >= last_open
             ):
-                signals.append(f"Stödstuds ({round(support_60d, 1)} kr)")
+                signals.append(f"Stödstuds ({round(support_120d, 1)} kr)")
 
 
-            # Poängsättning (0-10)
-            swing_score = 0.0
-            if uptrend:
-                swing_score += 4.0
-            if rsi_14 is not None:
-                if 42 <= rsi_14 <= 58:
-                    swing_score += 3.0  # Bästa ingångszon (ej överköpt)
-                elif 40 <= rsi_14 <= 70:
-                    swing_score += 1.5
-            swing_score += min(3.0, len(signals) * 1.0)
-
-            # HÅRT SWING-FILTER: Upptrend + RSI 40-70 + minst 2 bekräftelser
-            # Ändra ditt hårda filter till att kräva en faktisk tajmingsignal (A eller B):
-            has_timing_trigger = any(
-                s.startswith(("Rekylstuds", "Volymutbrott")) for s in signals
-            )
             
-            is_swing_candidate = (
+            # --- Signal F: Din kompis Stochastic-vändning ---
+            low_14 = hist["Low"].rolling(window=14).min()
+            high_14 = hist["High"].rolling(window=14).max()
+            fast_k = 100 * ((hist["Close"] - low_14) / (high_14 - low_14))
+            slow_k = fast_k.rolling(window=3).mean()
+
+            stoch_yesterday = float(slow_k.iloc[-2])
+            day_low = float(hist["Low"].iloc[-1])
+            day_high = float(hist["High"].iloc[-1])
+            day_range = day_high - day_low
+            close_pos = ((last_close - day_low) / day_range) if day_range > 0 else 0.0
+
+            if (
+                pd.notna(stoch_yesterday)
+                and stoch_yesterday < 20.0
+                and close_pos >= (2 / 3)
+                and last_close > prev_high
+            ):
+                signals.append(f"Stoch-vändning ({stoch_yesterday:.1f} -> topp 1/3)")
+
+            # --- SPÅR 1: Etablerad upptrend + rekyl/utbrott/stoch ---
+            has_timing_trigger = any(
+                s.startswith(("Rekylstuds", "Volymutbrott", "Stödstuds", "Stoch-vändning"))
+                for s in signals
+            )
+            track_1_trend = (
                 uptrend
                 and (rsi_14 is not None and 40 <= rsi_14 <= 70)
                 and has_timing_trigger
                 and len(signals) >= 2
             )
-            # --- DEBUG-UTSKRIFT VID BACKTEST ---
-            if as_of_date:
-                print(
-                    f"[DEBUG {ticker} {as_of_date}] Kurs: {last_close:.2f} | "
-                    f"SMA50: {sma_50:.2f} | SMA200: {sma_200:.2f} | "
-                    f"Uptrend: {uptrend} | RSI: {rsi_14} | ATR%: {atr_pct:.2f}% | "
-                    f"Signaler: {signals}"
+
+            # --- SPÅR 2: Bottenstuds vid stöd ELLER din kompis Stoch-vändning ---
+            has_support_bounce = any(
+                s.startswith(("Stödstuds", "Rekylstuds")) for s in signals
+            )
+            has_stoch_reversal = any(s.startswith("Stoch-vändning") for s in signals)
+            daily_gain_pct = ((last_close - prev_close) / prev_close) * 100
+
+            track_2_reversal = (
+                (
+                    has_support_bounce
+                    and (rsi_14 is not None and 35 <= rsi_14 <= 65)
+                    and daily_gain_pct >= 1.0
                 )
+                or has_stoch_reversal
+            )
+
+            is_swing_candidate = track_1_trend or track_2_reversal
+            
+            # --- Poängsättning (0-10) - ligger nu SIST så allt räknas med ---
+            swing_score = 0.0
+            if uptrend:
+                swing_score += 4.0
+            elif track_2_reversal:
+                swing_score += 3.0  # Poäng för bekräftad vändning vid stöd/Stoch
+
+            if rsi_14 is not None:
+                if 42 <= rsi_14 <= 58:
+                    swing_score += 3.0  # Bästa ingångszon (ej överköpt)
+                elif 40 <= rsi_14 <= 70:
+                    swing_score += 1.5
+                elif has_stoch_reversal and rsi_14 < 40:
+                    swing_score += 2.0  # Översåld rekyl som vänder upp
+
+            swing_score += min(3.0, len(signals) * 1.0)
+
+
+            # --- DEBUG-UTSKRIFT VID BACKTEST ---
+            if as_of_date and not quiet:
+                print(
+                    f"[DEBUG {ticker} {as_of_date}] Kurs: {last_close:.2f} (+{daily_gain_pct:.1f}%) | "
+                    f"120d-stöd: {support_120d:.2f} ({dist_support_pct:+.1f}%) | "
+                    f"Stoch igår: {stoch_yesterday:.1f} | Topp-pos: {close_pos*100:.0f}% | "
+                    f"Spår1: {track_1_trend} | Spår2: {track_2_reversal} | Signaler: {signals}"
+                )
+
 
             if not is_swing_candidate:
                 continue
@@ -398,14 +450,25 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
                 continue  # Hoppa över köp strax före rapport enligt regel 3
 
 
+
             # Teknisk Stop-Loss (strax under SMA50 eller 1.5x ATR, det som ger bäst skydd)
             atr_sl = (last_close - 1.5 * atr_14) if atr_14 else last_close * 0.95
             ma50_sl = sma_50 * 0.985
-            sup_sl = support_60d * 0.985  # Strax under 60-dagarsstödet
-            stop_loss = round(max(atr_sl, ma50_sl, sup_sl), 2)
-            stop_loss = round(min(last_close * 0.98, max(atr_sl, ma50_sl, sup_sl)), 2)
+            sup_sl = support_120d * 0.985  # Strax under 120-dagarsstödet
+            
+            # 1. Hitta det tajtaste av de tekniska stöden
+            tech_sl = max(atr_sl, ma50_sl, sup_sl)
+            
+            # 2. NY REGEL: Volatilitetsgolv (SL får aldrig ligga tajtare än 1.2 * ATR)
+            vol_sl = (last_close - 1.2 * atr_14) if atr_14 else last_close * 0.97
+            
+            # 3. Välj den lägre (säkrare) nivån av tech_sl och vol_sl, 
+            #    men behåll minimikravet på minst 2% avstånd (0.98)
+            stop_loss = round(min(last_close * 0.98, tech_sl, vol_sl), 2)
+            
             risk_per_share = max(0.5, last_close - stop_loss)
             target_price = round(last_close + (2.0 * risk_per_share), 2)
+
 
             # Förbered Plotly-graf
             tail_n = 180
@@ -457,6 +520,241 @@ def scan_market_technicals(tickers: list[str], as_of_date: str | None = None):
         reverse=True,
     )
     return candidates
+
+def run_portfolio_backtest(
+    tickers: list[str],
+    start_date: str,
+    end_date: str,
+    initial_capital: float = 100000.0,
+    max_positions: int = 3,
+    risk_per_trade: float = 0.01,
+    courtage_pct: float = 0.00069,
+) -> None:
+    """Simulerar portföljen dag för dag med max 3 innehav och verklig T+1-exekvering."""
+    print(f"Hämtar 2 års historik för {len(tickers)} bolag en enda gång...")
+    raw_batch = yf.download(
+        tickers,
+        period="2y",
+        interval="1d",
+        group_by="ticker",
+        progress=False,
+        threads=False,
+    )
+
+    # Extrahera alla tillgängliga handelsdagar från datan
+    sample_df = raw_batch[tickers[0]] if isinstance(raw_batch.columns, pd.MultiIndex) else raw_batch
+    all_dates = sample_df.dropna(how="all").index
+    sim_dates = [d for d in all_dates if start_date <= d.strftime("%Y-%m-%d") <= end_date]
+
+    cash = initial_capital
+    open_positions = []
+    pending_buys = []
+    closed_trades = []
+
+    print(f"Kör portföljsimulering över {len(sim_dates)} handelsdagar (Start: {cash:,.0f} kr)...\n")
+
+    for current_date in sim_dates:
+        date_str = current_date.strftime("%Y-%m-%d")
+
+        # =====================================================================
+        # 1. MORGON: Exekvera gårdagens toppkandidater på dagens Open
+        # =====================================================================
+        for order in pending_buys:
+            t = order["ticker"]
+            if len(open_positions) >= max_positions:
+                break
+
+            df_t = raw_batch[t] if isinstance(raw_batch.columns, pd.MultiIndex) else raw_batch
+            if current_date not in df_t.index or pd.isna(df_t.loc[current_date]["Open"]):
+                continue
+
+            open_price = float(df_t.loc[current_date]["Open"])
+
+            # Gap-spärr: Hoppa över om aktien öppnar >1.5% över gårdagens stängning
+            if open_price > order["signal_close"] * 1.015 or open_price <= order["planned_sl"]:
+                continue
+
+            # Räkna om SL, +1R och Mål 1 (2R) utifrån morgonens faktiska inköpskurs
+            sl_pct = (order["signal_close"] - order["planned_sl"]) / order["signal_close"]
+            actual_sl = round(open_price * (1.0 - sl_pct), 2)
+            risk_per_share = max(0.5, open_price - actual_sl)
+            one_r_price = round(open_price + risk_per_share, 2)
+            target_price = round(open_price + (2.0 * risk_per_share), 2)
+
+            # Positionsstorlek: 1% portföljrisk, begränsat till max 1/3 av kassan
+            port_val = cash + sum(
+                p["shares"] * float((raw_batch[p["ticker"]] if isinstance(raw_batch.columns, pd.MultiIndex) else raw_batch).loc[current_date]["Open"])
+                for p in open_positions
+                if current_date in (raw_batch[p["ticker"]] if isinstance(raw_batch.columns, pd.MultiIndex) else raw_batch).index
+            )
+            shares_risk = int((port_val * risk_per_trade) / risk_per_share)
+            slots_left = max_positions - len(open_positions)
+            shares_cash = int((cash / slots_left) / open_price)
+            shares = min(shares_risk, shares_cash)
+
+            if shares >= 2:  # Minst 2 aktier så vi kan sälja 50% vid Mål 1
+                cost = shares * open_price
+                courtage = max(1.0, cost * courtage_pct)
+                if cash >= (cost + courtage):
+                    cash -= (cost + courtage)
+                    open_positions.append({
+                        "ticker": t,
+                        "entry_date": date_str,
+                        "entry_price": open_price,
+                        "sl": actual_sl,
+                        "one_r": one_r_price,
+                        "target": target_price,
+                        "initial_shares": shares,
+                        "shares": shares,
+                        "cost_basis": cost + courtage,
+                        "realized_cash": 0.0,
+                        "be_moved": False,
+                        "target1_hit": False,
+                        "days_held": 0,
+                    })
+
+        pending_buys = []
+
+        # =====================================================================
+        # 2. INTRADAG: Hantera SL, +1R Break-Even, 50% delvinst & Tidsstopp
+        # =====================================================================
+        still_open = []
+        for pos in open_positions:
+            t = pos["ticker"]
+            df_t = raw_batch[t] if isinstance(raw_batch.columns, pd.MultiIndex) else raw_batch
+            if current_date not in df_t.index or pd.isna(df_t.loc[current_date]["Close"]):
+                still_open.append(pos)
+                continue
+
+            row = df_t.loc[current_date]
+            pos["days_held"] += 1
+            open_p, high_p, low_p, close_p = float(row["Open"]), float(row["High"]), float(row["Low"]), float(row["Close"])
+
+            # A. Kontrollera Stop-Loss (inkl. gap-ras på morgonen)
+            if open_p <= pos["sl"] or low_p <= pos["sl"]:
+                if open_p <= pos["sl"]:
+                    exit_price = round(open_p * 0.995, 2)  # Ras vid öppning (-0.5% slippage)
+                    reason = "GAP-SL" if not pos["target1_hit"] else "DELVINST + GAP-SL"
+                else:
+                    exit_price = round(pos["sl"] * 0.998, 2)  # Normal SL (-0.2% slippage)
+                    reason = "STOP-LOSS (BE)" if pos["be_moved"] and not pos["target1_hit"] else ("DELVINST + SL" if pos["target1_hit"] else "STOP-LOSS")
+
+                sell_val = pos["shares"] * exit_price
+                courtage = max(1.0, sell_val * courtage_pct)
+                cash += (sell_val - courtage)
+                total_received = pos["realized_cash"] + (sell_val - courtage)
+                pnl_kr = total_received - pos["cost_basis"]
+                pnl_pct = (pnl_kr / pos["cost_basis"]) * 100
+
+                closed_trades.append({
+                    "Ticker": t,
+                    "Köpdatum": pos["entry_date"],
+                    "Säljdatum": date_str,
+                    "Dagar": pos["days_held"],
+                    "Köpkurs": pos["entry_price"],
+                    "Säljkurs": exit_price,
+                    "Orsak": reason,
+                    "Vinst_kr": round(pnl_kr, 2),
+                    "Vinst_pct": round(pnl_pct, 2),
+                })
+                continue
+
+            # B. Kontrollera Mål 1 (2R): Sälj 50% och flytta SL till +1R
+            if not pos["target1_hit"] and high_p >= pos["target"]:
+                sell_shares = pos["shares"] // 2
+                sell_val = sell_shares * pos["target"]
+                courtage = max(1.0, sell_val * courtage_pct)
+                cash += (sell_val - courtage)
+                pos["realized_cash"] += (sell_val - courtage)
+                pos["shares"] -= sell_shares
+                pos["target1_hit"] = True
+                pos["be_moved"] = True
+                pos["sl"] = pos["one_r"]  # Höj SL till +1R
+
+            # C. Kontrollera +1R: Flytta SL till Break-Even
+            elif not pos["be_moved"] and high_p >= pos["one_r"]:
+                pos["be_moved"] = True
+                pos["sl"] = pos["entry_price"]
+
+            # D. Tidsstopp efter 10 handelsdagar (sälj resterande vid stängning)
+            if pos["days_held"] >= 10:
+                sell_val = pos["shares"] * close_p
+                courtage = max(1.0, sell_val * courtage_pct)
+                cash += (sell_val - courtage)
+                total_received = pos["realized_cash"] + (sell_val - courtage)
+                pnl_kr = total_received - pos["cost_basis"]
+                pnl_pct = (pnl_kr / pos["cost_basis"]) * 100
+
+                closed_trades.append({
+                    "Ticker": t,
+                    "Köpdatum": pos["entry_date"],
+                    "Säljdatum": date_str,
+                    "Dagar": pos["days_held"],
+                    "Köpkurs": pos["entry_price"],
+                    "Säljkurs": close_p,
+                    "Orsak": "DELVINST + TIME" if pos["target1_hit"] else "TIME-STOP",
+                    "Vinst_kr": round(pnl_kr, 2),
+                    "Vinst_pct": round(pnl_pct, 2),
+                })
+                continue
+
+            still_open.append(pos)
+
+        open_positions = still_open
+
+        # =====================================================================
+        # 3. KVÄLL: Scanna börsen med din befintliga funktion & välj topp 3
+        # =====================================================================
+        slots_available = max_positions - len(open_positions)
+        if slots_available > 0:
+            held_tickers = {p["ticker"] for p in open_positions}
+            scan_list = [t for t in tickers if t not in held_tickers]
+
+            hits = scan_market_technicals(
+                scan_list, 
+                as_of_date=date_str, 
+                preloaded_data=raw_batch, 
+                quiet=True
+            )
+            hits.sort(key=lambda x: x["swing_score"], reverse=True)
+
+            for h in hits[:slots_available]:
+                pending_buys.append({
+                    "ticker": h["ticker"],
+                    "signal_close": h["kurs"],
+                    "planned_sl": h["stop_loss"],
+                })
+
+     # --- SAMMANSTÄLL PORTFÖLJRESULTAT ---
+    if not closed_trades:
+        print("Inga avslutade affärer hittades under vald period.")
+        return
+
+    res_df = pd.DataFrame(closed_trades)
+    print(res_df.to_string(index=False))
+
+    # Värdera öppna innehav sista dagen
+    open_val = 0.0
+    for p in open_positions:
+        df_t = raw_batch[p["ticker"]] if isinstance(raw_batch.columns, pd.MultiIndex) else raw_batch
+        last_p = float(df_t.loc[:end_date]["Close"].dropna().iloc[-1])
+        open_val += p["shares"] * last_p
+
+    total_end = cash + open_val
+    tot_ret_pct = ((total_end - initial_capital) / initial_capital) * 100
+    win_rate = (res_df["Vinst_kr"] > 0).mean() * 100
+    avg_win = res_df[res_df["Vinst_kr"] > 0]["Vinst_kr"].mean() if (res_df["Vinst_kr"] > 0).any() else 0.0
+    avg_loss = res_df[res_df["Vinst_kr"] <= 0]["Vinst_kr"].mean() if (res_df["Vinst_kr"] <= 0).any() else 0.0
+
+    print("\n" + "=" * 75)
+    print(f"PORTFÖLJSIMULERING ({start_date} till {end_date}) | Max {max_positions} innehav")
+    print(f"Startkapital:   {initial_capital:,.2f} kr")
+    print(f"Slutkapital:    {total_end:,.2f} kr ({tot_ret_pct:+.2f}%)")
+    print(f"Avslutade köp:  {len(res_df)} st (Öppna vid slutdatum: {len(open_positions)} st)")
+    print(f"Träffsäkerhet:  {win_rate:.1f}% (inkl. Break-Even)")
+    print(f"Snittvinst:     +{avg_win:,.2f} kr | Snittförlust: {avg_loss:,.2f} kr")
+    print("=" * 75)
+
 
 
 
@@ -902,6 +1200,125 @@ def write_outputs(rows: list[dict], budget: dict) -> None:
 """
     HTML_OUT.write_text(html, encoding="utf-8")
 
+def simulate_swing_trade(signal: dict, entry_date: str, max_days: int = 60) -> None:
+    """Simulerar en swing-affär dag för dag efter stängning enligt regler/swing.md."""
+    ticker = signal["ticker"]
+    entry_price = float(signal["kurs"])
+    stop_loss = float(signal["stop_loss"])
+    target_1 = float(signal["target"])
+    initial_risk = max(0.1, entry_price - stop_loss)
+
+    # Hämta data med marginal så vi kan räkna ut SMA20 & ATR14 under resans gång
+    hist = yf.Ticker(ticker).history(period="2y")
+    hist["SMA20"] = hist["Close"].rolling(20).mean()
+    tr = pd.concat(
+        [
+            hist["High"] - hist["Low"],
+            (hist["High"] - hist["Close"].shift()).abs(),
+            (hist["Low"] - hist["Close"].shift()).abs(),
+        ],
+        axis=1,
+    ).max(axis=1)
+    hist["ATR14"] = tr.rolling(14).mean()
+
+    # Filtrera fram handelsdagar EFTER köpdagen
+    future_days = hist.loc[entry_date:].iloc[1 : max_days + 1]
+    if future_days.empty:
+        print(f"Ingen framtida kursdata hittades efter {entry_date} för {ticker}.")
+        return
+
+    print(f"\n{'='*65}")
+    print(f"SIMULERING AV SWING-AFFÄR: {ticker} (Start: {entry_date})")
+    print(
+        f"KÖP @ {entry_price:.2f} kr | Initial SL: {stop_loss:.2f} kr "
+        f"(-{(initial_risk/entry_price)*100:.1f}%) | Mål 1 (2R): {target_1:.2f} kr"
+    )
+    print(f"{'='*65}")
+
+    shares_pct = 100
+    moved_to_be = False
+    took_partial = False
+    highest_close = entry_price
+    realized_return_pct = 0.0
+
+    for day_num, (dt, row) in enumerate(future_days.iterrows(), start=1):
+        date_str = dt.strftime("%Y-%m-%d")
+        low_p = float(row["Low"])
+        high_p = float(row["High"])
+        close_p = float(row["Close"])
+        sma20 = float(row["SMA20"]) if pd.notna(row["SMA20"]) else 0.0
+        atr14 = float(row["ATR14"]) if pd.notna(row["ATR14"]) else initial_risk
+
+        events = []
+
+        # 1. Kontrollera om Stop-Loss träffades under dagen
+        if low_p <= stop_loss:
+            exit_price = min(float(row["Open"]), stop_loss) if float(row["Open"]) < stop_loss else stop_loss
+            trade_pct = ((exit_price - entry_price) / entry_price) * 100
+            realized_return_pct += (shares_pct / 100.0) * trade_pct
+            print(
+                f"Dag {day_num:02d} ({date_str}) | Stängning: {close_p:.2f} kr -> "
+                f"[NOTIS] STOP-LOSS UTLÖST @ {exit_price:.2f} kr! Sälj resterande {shares_pct}%. "
+                f"Total avkastning: {realized_return_pct:+.2f}%"
+            )
+            return
+
+        # Uppdatera högsta stängning
+        if close_p > highest_close:
+            highest_close = close_p
+
+        # 2. Kontrollera Delvinst vid Target 1 (+2R)
+        if not took_partial and high_p >= target_1:
+            took_partial = True
+            moved_to_be = True
+            shares_pct = 50
+            part_gain_pct = ((target_1 - entry_price) / entry_price) * 100
+            realized_return_pct += 0.50 * part_gain_pct
+            new_sl = round(entry_price + initial_risk, 2)  # Höj SL till +1R
+            stop_loss = max(stop_loss, new_sl)
+            events.append(
+                f"MÅL 1 NÅTT ({target_1:.2f} kr)! Sälj 50% (+{part_gain_pct:.1f}%). "
+                f"Höjer SL på resten till {stop_loss:.2f} kr (+1R)."
+            )
+
+        # 3. Kontrollera Break-Even vid +1R (om vi inte redan tagit delvinst)
+        elif not moved_to_be and high_p >= (entry_price + initial_risk):
+            moved_to_be = True
+            stop_loss = max(stop_loss, entry_price)
+            events.append(
+                f"+1R NÅTT! Flyttar SL till Break-Even ({stop_loss:.2f} kr). Risken är nu 0 kr."
+            )
+
+        # 4. Släpande Stop-Loss (Trailing) efter delvinst
+        if took_partial:
+            trailing_candidate = round(max(sma20, highest_close - 1.5 * atr14), 2)
+            if trailing_candidate > stop_loss and trailing_candidate < close_p:
+                stop_loss = trailing_candidate
+                events.append(f"HÖJER SLÄPANDE SL till {stop_loss:.2f} kr.")
+
+        # Skriv ut dagens status / simulerade notis
+        unrealized_pct = ((close_p - entry_price) / entry_price) * 100
+        if events:
+            print(
+                f"Dag {day_num:02d} ({date_str}) | Stängning: {close_p:.2f} kr ({unrealized_pct:+.1f}%) -> "
+                f"[NOTIS] {' | '.join(events)}"
+            )
+        else:
+            print(
+                f"Dag {day_num:02d} ({date_str}) | Stängning: {close_p:.2f} kr ({unrealized_pct:+.1f}%) | "
+                f"Håll ({shares_pct}% kvar, SL: {stop_loss:.2f} kr)"
+            )
+
+    # Om affären når max_days (60 handelsdagar)
+    final_close = float(future_days["Close"].iloc[-1])
+    rem_gain_pct = ((final_close - entry_price) / entry_price) * 100
+    realized_return_pct += (shares_pct / 100.0) * rem_gain_pct
+    print(
+        f"\n[NOTIS] TIDSSTOPP ({max_days} dagar) @ {final_close:.2f} kr. "
+        f"Stänger resterande {shares_pct}%. Total avkastning: {realized_return_pct:+.2f}%"
+    )
+
+
 
 
 def main() -> None:
@@ -957,8 +1374,6 @@ def main() -> None:
             print(f"Kunde inte hämta kommentar för {item['ticker']}: {e}")
             row["ai_comment"] = "AI-kommentar otillgänglig just nu."
             
-        combined.append(row)
-
         if ai_client:
             time.sleep(3)        
         combined.append(row)
@@ -975,6 +1390,11 @@ def main() -> None:
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Aktieanalys och screening")
     parser.add_argument(
+        "--simulate",
+        action="store_true",
+        help="Simulera affären dag för dag efter backtest-datumet",
+    )
+    parser.add_argument(
         "--date",
         type=str,
         default=None,
@@ -986,10 +1406,26 @@ if __name__ == "__main__":
         default=None,
         help="Testa en enskild ticker (t.ex. NOTE.ST)",
     )
+    
+
+    parser.add_argument("--portfolio", action="store_true", help="Kör daglig portföljsimulering")
+    parser.add_argument("--start", type=str, default="2026-01-01", help="Startdatum (YYYY-MM-DD)")
+    parser.add_argument("--end", type=str, default="2026-12-01", help="Slutdatum (YYYY-MM-DD)")
+    
+    
     args = parser.parse_args()
 
-    if args.date:
-        # BACKTEST-LÄGE (0 BörsAPI- och 0 Gemini-anrop)
+    # BACKTEST-LÄGE (0 BörsAPI- och 0 Gemini-anrop)
+
+    if args.portfolio:
+        test_tickers = load_candidate_tickers(CANDIDATE_TICKERS_FILE)
+        run_portfolio_backtest(
+            tickers=test_tickers,
+            start_date=args.start,
+            end_date=args.end,
+        )
+    # BACKTEST-LÄGE (0 BörsAPI- och 0 Gemini-anrop)
+    elif args.date:
         test_tickers = (
             [args.ticker]
             if args.ticker
@@ -1003,7 +1439,14 @@ if __name__ == "__main__":
         if not results:
             print("Inga bolag gick igenom filtret detta datum.")
         for r in results:
-            print(r)
+            print(
+                f"TRÄFF: {r['ticker']} | Kurs: {r['kurs']} kr | "
+                f"Poäng: {r['swing_score']} | SL: {r['stop_loss']} | "
+                f"Target: {r['target']} | Signaler: {r['signals']}"
+            )
+            if args.simulate:
+                simulate_swing_trade(r, entry_date=args.date)
+
     else:
         # NORMALT WORKFLOW-LÄGE (precis som förut)
         main()
