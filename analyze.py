@@ -754,7 +754,13 @@ def run_portfolio_backtest(
     print(f"Träffsäkerhet:  {win_rate:.1f}% (inkl. Break-Even)")
     print(f"Snittvinst:     +{avg_win:,.2f} kr | Snittförlust: {avg_loss:,.2f} kr")
     print("=" * 75)
-
+    print("\nFÖRDELNING PER EXIT-ORSAK:")
+    summary_by_reason = res_df.groupby("Orsak").agg(
+        Antal=("Vinst_kr", "count"),
+        Snitt_kr=("Vinst_kr", "mean"),
+        Total_kr=("Vinst_kr", "sum")
+    )
+    print(summary_by_reason.to_string())
 
 
 
